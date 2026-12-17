@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Install System Harbour
+Comment=Install or update the controller in your home folder
+Exec=python3 -c "import os,sys; from pathlib import Path; from urllib.parse import unquote,urlsplit; p=sys.argv[1]; p=unquote(urlsplit(p).path) if p.startswith('file:') else p; os.execvp('bash',['bash',str(Path(p).resolve().parent/'Application Files'/'install-click.sh')])" %k
+Icon=system-software-install
+Terminal=true
+Categories=Utility;Settings;

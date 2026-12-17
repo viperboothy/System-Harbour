@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Run System Harbour
+Comment=Launch the installed controller
+Exec=python3 -c "import os,sys; from pathlib import Path; from urllib.parse import unquote,urlsplit; p=sys.argv[1]; p=unquote(urlsplit(p).path) if p.startswith('file:') else p; os.execvp('bash',['bash',str(Path(p).resolve().parent/'Application Files'/'run-click.sh')])" %k
+Icon=applications-system
+Terminal=false
+Categories=Utility;Settings;
