@@ -1,0 +1,41 @@
+name: Package SteamOS release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ github.event.release.tag_name || 'manual-check' }}
+    steps:
+      - name: Check out the release commit
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Build and check the SteamOS ZIP
+        id: package
+        run: |
+          asset="$RUNNER_TEMP/System_Harbour_SteamOS_${RELEASE_TAG//\//-}.zip"
+          git archive --format=zip --output="$asset" HEAD -- \
+            'Application Files' 'Install System Harbour.desktop' 'Run System Harbour.desktop'
+          unzip -tq "$asset"
+          entries="$(unzip -Z1 "$asset")"
+          if grep -Eq '(^|/)(tests/|test_[^/]*\.py$|[^/]*_test\.py$|benchmark_demo\.py$)' <<< "$entries"; then
+            echo 'Unexpected development file in the SteamOS ZIP.' >&2
+            exit 1
+          fi
+          printf 'asset=%s\n' "$asset" >> "$GITHUB_OUTPUT"
+
+      - name: Attach the ZIP to the published release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSET: ${{ steps.package.outputs.asset }}
+        run: gh release upload "$RELEASE_TAG" "$ASSET" --repo "$GITHUB_REPOSITORY"
