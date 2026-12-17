@@ -1,7 +1,2 @@
-# Third-party components
-
-System Harbour uses Python. Depending on the features enabled, it can use liquidctl, OpenRGB, openrgb-python, Qt/PySide6, systemd, smartmontools and an installed browser. These independent projects retain their respective licences. Their binaries are not bundled here.
-
-Optional setup scripts download dependencies separately. Some downloads follow upstream releases or branches and are not pinned to a checksum. Review scripts and sources before granting device access or administrator permissions. Dependency verification and independent security review remain outstanding for a stable release.
-
-No separate open-source licence has been granted for System Harbour. Public access does not grant general redistribution rights.
+# Third-party acknowledgements and distribution gate
+System Harbour uses Python and may use liquidctl, OpenRGB, Qt/PySide6, systemd, smartmontools and installed browsers. These are independent projects; their own licences apply. This package does not bundle their binaries. Optional installation paths fetch dependencies; before public distribution, audit pinned versions, provenance, licence obligations, notices and dependency checksums. No System Harbour licence has been selected by the owner; no public distribution permission or affiliation is asserted. Do not publish until ownership and licensing have been reviewed.

@@ -32,7 +32,7 @@ class TidyLayoutTests(unittest.TestCase):
         self.assertIn("$('thermalSessionNotice').hidden=!active;",HTML)
     def test_version_labels_match(self):
         from reliability import VERSION
-        self.assertEqual(VERSION,'1.9.0-beta.34');self.assertIn('System Harbour '+VERSION,HTML);self.assertIn('V'+VERSION,HTML)
+        self.assertEqual(VERSION,'1.9.0-beta.36');self.assertIn('System Harbour '+VERSION,HTML);self.assertIn('V'+VERSION,HTML)
         self.assertNotIn('System Harbour 1.8.82.20',HTML)
     def test_temperature_rules_remain_available(self):
         p=Markup();p.feed(HTML);self.assertEqual(p.ids.count('thermalLightingPanel'),1)

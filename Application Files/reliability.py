@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 from managed_rgb import ManagedRGB
 
-VERSION='1.9.0-beta.34'
+VERSION='1.9.0-beta.36'
 MAX_BACKUP=70*1024*1024
 
 
@@ -345,16 +345,24 @@ class StartupGPU:
                     if state.get('state')!='inactive': raise ValueError('Background service is not confirmed inactive; review Cooling settings.')
                     if gpu._SESSION is not None and gpu._SESSION.poll() is None:
                         raise ValueError('An administrator cooling session is already open; no automatic change made.')
-                    if gpu.detected_conflicts(): raise ValueError('Competing GPU cooling software detected; stop it manually before testing.')
+                    # Match the existing root helper's narrow LACT-only service
+                    # takeover rule. Never stop another tool or change boot enablement.
+                    conflicts=gpu.detected_conflicts()
+                    allow_lact=self.c.control_preferences.get('authorisationDraft',{}).get('gpuStopLact') is True
+                    lact_only=bool(conflicts) and set(conflicts)<= {'lact','lactd','lact-daemon','lactd.service'} and 'lactd.service' in conflicts
+                    if conflicts and not (allow_lact and lact_only):
+                        raise ValueError('Competing GPU cooling software detected: '+', '.join(conflicts)+'. Close competing tools manually; automatic stopping requires saved LACT approval and the active lactd.service.')
+                    # Pass a saved approval even if no conflict is currently detected:
+                    # the root helper independently rechecks before applying the curve.
                     if not startup_gpu_idle(gpu.fan_observation(gpu.amd_device(identity['pci']))):
                         raise ValueError('GPU is not confirmed idle or required telemetry is unavailable.')
                     # Use only the already installed fixed root helper. It independently
                     # revalidates curve, conflicts, recovery, and the 40-second response.
                     # The "permanent" sentinel refuses to fall back to a password prompt.
-                    result=gpu.session_request('permanent',None,json.dumps({'operation':'systemwide_start','pci':identity['pci'],'points':spec,'stop_lact':False}))
+                    result=gpu.session_request('permanent',None,json.dumps({'operation':'systemwide_start','pci':identity['pci'],'points':spec,'stop_lact':allow_lact}))
                     if not result.get('ok') or not result.get('systemwide'):
                         raise ValueError(result.get('message','Background GPU service did not launch.'))
-                    self.message='Startup GPU cooling launched; waiting for live fan-response verification. Supervised idle only; two-hour maximum.'
+                    self.message='Startup GPU cooling launched; waiting for live fan-response verification. Supervised idle only; two-hour maximum.'+(' LACT service stop authorised; waiting for the worker to verify the conflict is cleared.' if lact_only else '')
             except (OSError,ValueError,RuntimeError,TypeError,KeyError,IndexError,TimeoutError) as e:
                 self.message='Automatic GPU startup skipped or failed: '+str(e)[:500]
             return self.state()

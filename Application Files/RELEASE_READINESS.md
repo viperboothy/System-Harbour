@@ -1,4 +1,4 @@
-# System Harbour v1.9.0-beta.34 — pre-RC readiness
+# System Harbour v1.9.0-beta.36 — pre-RC readiness
 
 ## Local maintenance
 Stop all active tests, verify factory cooling, and exit the application including its tray. Use Settings → General to back up profiles. Install the new release normally. Upgrades snapshot the previous managed application files in the existing config directory; these are local integrity-checked copies, not signed packages. Keep original release ZIPs. A missing or damaged old installation can cause snapshot preflight to refuse; preserve existing config and reinstall from a known-good archive after manually reviewing the old application directory.
@@ -11,7 +11,7 @@ Stop all active tests, verify factory cooling, and exit the application includin
 1. Main AM5 and portable AM4 systems: verify install, setup, detection, absent panels, RGB, LCD, notifications, backups and rollback. Use factory cooling for games.
 2. Sleep/resume and idle USB recovery: confirm readings become fresh, absent hardware stays unavailable and no unqualified or login-time experimental cooling starts. Never unplug essential cooling while powered.
 3. Check native desktop and Gaming Mode transitions, tray notifications, reboot behaviour and startup configuration. Gaming Mode integration is not implemented/validated.
-4. Measure whole application process-tree CPU/RAM at idle, startup, minimised and gaming. Demo benchmark is only the Python backend; do not extrapolate.
+4. Measure whole application process-tree CPU/RAM at idle, startup, minimised and gaming. Historical demo benchmark results cover only the Python backend.
 5. Validate each device/firmware/driver combination. Keep existing experimental idle-only, supervised, time-limited cooling restrictions. Do not enable unattended cooling based on mock or gaming data alone.
 6. Test keyboard navigation, focus, contrast, scaling, screen readers and native layout; conduct independent security and dependency provenance review.
 7. Select licence, approve privacy notice, publish credits, establish owner-controlled repository and signed release process; no online updater is enabled.

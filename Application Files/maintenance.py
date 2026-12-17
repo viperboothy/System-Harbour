@@ -5,7 +5,9 @@ from pathlib import Path
 
 # Fixed allowlist: never copy arbitrary executable files from a snapshot.
 FILES = tuple('desktop_preferences.py driver_setup.py game_profiles.py gpu_cooling.py desktop_window.py install-window.sh lcd_repair.py controller.py cooling_tools.py portable.py external_rgb.py hardware_inventory.py hardware_capabilities.py cooler_adapters.py system_monitor.py reliability.py beta_features.py storage_health.py storage_history.py BETA_TESTING.md managed_rgb.py rgb_install.py rgb_sdk.py openrgb_setup.sh setup.sh interface.html README.md icon.svg'.split())
-EXTRAS = ('maintenance.py','RELEASE_READINESS.md','COMPATIBILITY.md','PRIVACY.md','BUG_REPORT.md','THIRD_PARTY.md','benchmark_demo.py','permanent-gpu-auth.sh')
+EXTRAS = ('maintenance.py','RELEASE_READINESS.md','COMPATIBILITY.md','PRIVACY.md','BUG_REPORT.md','THIRD_PARTY.md','permanent-gpu-auth.sh')
+LEGACY_BENCHMARK = 'benchmark_demo.py'
+OPTIONAL_SNAPSHOT_FILES = EXTRAS + (LEGACY_BENCHMARK,)
 
 
 def paths():
@@ -31,7 +33,7 @@ def digest(p):
 def validate(p):
     if not regular(p/'manifest.json'): raise ValueError('Snapshot manifest missing.')
     manifest=json.loads((p/'manifest.json').read_text())
-    if not isinstance(manifest,dict) or not set(FILES)<=set(manifest) or not set(manifest)<=set(FILES+EXTRAS): raise ValueError('Invalid snapshot manifest.')
+    if not isinstance(manifest,dict) or not set(FILES)<=set(manifest) or not set(manifest)<=set(FILES+OPTIONAL_SNAPSHOT_FILES): raise ValueError('Invalid snapshot manifest.')
     for name,expected in manifest.items():
         f=p/name
         if digest(f)!=expected: raise ValueError('Snapshot integrity failure: '+name)
@@ -46,9 +48,9 @@ def snapshot(dest,config):
     with tempfile.TemporaryDirectory(prefix='.staging-',dir=root) as tmp:
         stage=Path(tmp)/'snapshot';stage.mkdir(mode=0o700)
         manifest={}
-        for name in FILES+EXTRAS:
+        for name in FILES+OPTIONAL_SNAPSHOT_FILES:
             f=dest/name
-            if name in EXTRAS and not f.exists(): continue
+            if name in OPTIONAL_SNAPSHOT_FILES and not f.exists(): continue
             manifest[name]=digest(f);shutil.copyfile(f,stage/name)
         (stage/'manifest.json').write_text(json.dumps(manifest,indent=2))
         validate(stage)
@@ -73,11 +75,18 @@ def rollback(dest,config,name):
     manifest=validate(source)
     # Keep the maintenance tool itself current, so recovery remains available.
     folder(dest)
-    if any((dest/n).is_symlink() for n in FILES+EXTRAS): raise ValueError('Application contains symlinks.')
+    if any((dest/n).is_symlink() for n in FILES+OPTIONAL_SNAPSHOT_FILES): raise ValueError('Application contains symlinks.')
     previous=snapshot(dest,config)
     try:
         for n in manifest:
-            if n!='maintenance.py': atomic_copy(source/n,dest/n)
+            if n not in ('maintenance.py', LEGACY_BENCHMARK):
+                atomic_copy(source/n,dest/n)
+        # A rollback to an older release can restore its benchmark.
+        benchmark = dest/LEGACY_BENCHMARK
+        if LEGACY_BENCHMARK in manifest:
+            atomic_copy(source/LEGACY_BENCHMARK, benchmark)
+        else:
+            benchmark.unlink(missing_ok=True)
     except BaseException:
         if previous:
             for n in validate(previous):
@@ -98,7 +107,7 @@ def uninstall(dest,config,bin_dir,apps):
     if Path('/var/lib/system-harbour-gpu/gpu_cooling.py').exists() or Path('/etc/systemd/system/system-harbour-gpu.socket').exists():
         raise ValueError('Revoke permanent GPU authorisation in Settings → Authorisation before uninstalling.')
     # Retain data, optional venvs, dependencies, and the maintenance command itself.
-    for n in FILES+tuple(n for n in EXTRAS if n!='maintenance.py'):
+    for n in FILES+tuple(n for n in OPTIONAL_SNAPSHOT_FILES if n!='maintenance.py'):
         if (dest/n).is_symlink(): raise ValueError('Refusing symlink application file.')
     launcher=bin_dir/'nzxt-rgb-controller'; entry=apps/'nzxt-rgb-controller.desktop'; auto=config.parent/'autostart'/'nzxt-rgb-controller.desktop'
     for f in (launcher,entry,auto):
@@ -107,7 +116,7 @@ def uninstall(dest,config,bin_dir,apps):
     if entry.exists() and 'Name=System Harbour' not in entry.read_text().splitlines(): raise ValueError('Unrecognised desktop entry.')
     if auto.exists() and 'X-NZXT-Controller-Managed=true' not in auto.read_text().splitlines(): raise ValueError('Autostart entry belongs to another configuration.')
     snapshot(dest,config)
-    for n in FILES+tuple(n for n in EXTRAS if n!='maintenance.py'): (dest/n).unlink(missing_ok=True)
+    for n in FILES+tuple(n for n in OPTIONAL_SNAPSHOT_FILES if n!='maintenance.py'): (dest/n).unlink(missing_ok=True)
     for f in (launcher,entry,auto): f.unlink(missing_ok=True)
 
 

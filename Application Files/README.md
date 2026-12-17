@@ -1,3 +1,11 @@
+## v1.9.0-beta.36 — smaller release package
+- The release ZIP omits the standalone backend benchmark and Python regression tests. Upgrading removes the previously installed benchmark after saving the rollback snapshot.
+
+## v1.9.0-beta.35 — LACT authorisation and qualified startup
+- A saved **Allow automatic LACT service stop** approval is now honoured by the qualified automatic GPU startup path as well as existing manual GPU Apply/Start controls. Only the existing LACT daemon service may be stopped; the helper rechecks conflicts before writing. If other software or an unmanaged LACT process is present, the operation is skipped or refused. Closing the LACT application window may still be necessary. No uninstall, permanent service disablement or startup setting changes.
+- System Health, Overview and Authorisation distinguish permission from an actual stopped service. Approving alone never stops equipment-control software. When only the approved LACT service is detected, System Health links to Cooling rather than asking for permission again. A conflict stays visible until live detection confirms it has cleared.
+- Automatic takeover requires the saved LACT approval, remembered authorisation, a previously qualified startup curve, the ready permanent GPU helper, idle telemetry and existing safety checks. A service start request does not mean the fan response or stopped conflict is verified. No change to the installed root helper; no authorisation repair required. Physical SteamOS testing remains pending.
+
 ## v1.9.0-beta.34 — optional GPU safety advisories
 - Settings → Cooling → Cooling watchdog adds **Enable automatic GPU safety advisories**, enabled by default. Disable it to pause optional automatic GPU temperature and competing-controller health checks in Overview notifications, notification history and Qt tray alerts. Pending GPU advisory alerts are discarded immediately; earlier history remains. Other device health checks and background cooling service failure notices remain active. An explicit System Health view and user-started recordings still show GPU observations; live telemetry remains available for the dashboard and temperature lighting.
 - The option is a local, automatically saved preference, not a profile setting or a permission. Restoring a configuration backup resets it to the enabled default. Simulation remains preview-only and can demonstrate warnings independently. No cooling operation is triggered by changing this option.
@@ -731,7 +739,7 @@ LCD: coolant temperature, PNG/JPEG images, GIF (firmware dependent), brightness 
 
 ## Testing and limitations
 
-`python3 -m unittest -q` runs regression and simulated discovery, device selection, permissions failure, duplicate-device safeguards, cooling, alias repair and HTTP API tests. Hardware/SteamOS GUI testing is still necessary. Internet package installation and real privileged udev changes have not been executed in the development environment. Unknown models are intentionally blocked, and multiple identical hubs cannot yet be individually selected by serial number. The application is Linux-oriented, not a Windows release. No background automatic restoration or persistent fan control service is installed.
+From the development files, `python3 -m unittest -q` runs regression and simulated discovery, device selection, permissions failure, duplicate-device safeguards, cooling, alias repair and HTTP API tests. Hardware/SteamOS GUI testing is still necessary. Internet package installation and real privileged udev changes have not been executed in the development environment. Unknown models are intentionally blocked, and multiple identical hubs cannot yet be individually selected by serial number. The application is Linux-oriented, not a Windows release. No background automatic restoration or persistent fan control service is installed.
 
 ### GPU fan settings
 Select a curve preset, then confirm and apply. Zero RPM is a separate verified firmware setting; unsupported hardware is disabled. Test fan response at idle.

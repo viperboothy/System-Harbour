@@ -10,7 +10,7 @@ if [[ -n "$cli" && ( "$cli" != /* || ! -x "$cli" || ! -f "$cli" ) ]]; then
   echo 'Pass the full path to an executable nzxt-rgb file (not an alias/function).' >&2; exit 1
 fi
 # Validate all bundled files before changing an installed copy. No hardware access.
-python3 - "$src" desktop_preferences.py driver_setup.py game_profiles.py gpu_cooling.py desktop_window.py install-window.sh lcd_repair.py controller.py cooling_tools.py portable.py external_rgb.py hardware_inventory.py hardware_capabilities.py cooler_adapters.py system_monitor.py reliability.py beta_features.py storage_health.py storage_history.py BETA_TESTING.md managed_rgb.py rgb_install.py rgb_sdk.py openrgb_setup.sh setup.sh interface.html README.md icon.svg maintenance.py RELEASE_READINESS.md COMPATIBILITY.md PRIVACY.md BUG_REPORT.md THIRD_PARTY.md benchmark_demo.py permanent-gpu-auth.sh <<'PYINSTALL'
+python3 - "$src" desktop_preferences.py driver_setup.py game_profiles.py gpu_cooling.py desktop_window.py install-window.sh lcd_repair.py controller.py cooling_tools.py portable.py external_rgb.py hardware_inventory.py hardware_capabilities.py cooler_adapters.py system_monitor.py reliability.py beta_features.py storage_health.py storage_history.py BETA_TESTING.md managed_rgb.py rgb_install.py rgb_sdk.py openrgb_setup.sh setup.sh interface.html README.md icon.svg maintenance.py RELEASE_READINESS.md COMPATIBILITY.md PRIVACY.md BUG_REPORT.md THIRD_PARTY.md permanent-gpu-auth.sh <<'PYINSTALL'
 import ast, sys
 from pathlib import Path
 root=Path(sys.argv[1])
@@ -40,7 +40,7 @@ mkdir -p "$dest" "$(dirname "$bin")" "$apps"
 for target in "$dest"/*; do
   if [[ -L "$target" ]]; then echo 'Refusing symlink application file.' >&2; exit 1; fi
 done
-install -m 644 "$src/desktop_preferences.py" "$src/driver_setup.py" "$src/game_profiles.py" "$src/gpu_cooling.py" "$src/desktop_window.py" "$src/install-window.sh" "$src/lcd_repair.py" "$src/controller.py" "$src/cooling_tools.py" "$src/portable.py" "$src/external_rgb.py" "$src/hardware_inventory.py" "$src/hardware_capabilities.py" "$src/cooler_adapters.py" "$src/system_monitor.py" "$src/reliability.py" "$src/beta_features.py" "$src/storage_health.py" "$src/storage_history.py" "$src/BETA_TESTING.md" "$src/managed_rgb.py" "$src/rgb_install.py" "$src/rgb_sdk.py" "$src/openrgb_setup.sh" "$src/setup.sh" "$src/interface.html" "$src/README.md" "$src/icon.svg" "$src/maintenance.py" "$src/RELEASE_READINESS.md" "$src/COMPATIBILITY.md" "$src/PRIVACY.md" "$src/BUG_REPORT.md" "$src/THIRD_PARTY.md" "$src/benchmark_demo.py" "$src/permanent-gpu-auth.sh" "$dest/"
+install -m 644 "$src/desktop_preferences.py" "$src/driver_setup.py" "$src/game_profiles.py" "$src/gpu_cooling.py" "$src/desktop_window.py" "$src/install-window.sh" "$src/lcd_repair.py" "$src/controller.py" "$src/cooling_tools.py" "$src/portable.py" "$src/external_rgb.py" "$src/hardware_inventory.py" "$src/hardware_capabilities.py" "$src/cooler_adapters.py" "$src/system_monitor.py" "$src/reliability.py" "$src/beta_features.py" "$src/storage_health.py" "$src/storage_history.py" "$src/BETA_TESTING.md" "$src/managed_rgb.py" "$src/rgb_install.py" "$src/rgb_sdk.py" "$src/openrgb_setup.sh" "$src/setup.sh" "$src/interface.html" "$src/README.md" "$src/icon.svg" "$src/maintenance.py" "$src/RELEASE_READINESS.md" "$src/COMPATIBILITY.md" "$src/PRIVACY.md" "$src/BUG_REPORT.md" "$src/THIRD_PARTY.md" "$src/permanent-gpu-auth.sh" "$dest/"
 # Quote paths safely for a Bash launcher, including usernames with spaces.
 {
   printf '#!/usr/bin/env bash\n'
@@ -63,5 +63,9 @@ launcher, icon, output = sys.argv[1:]
 quoted = launcher.replace('\\', '\\\\').replace('"', '\\"').replace('`', '\\`').replace('$','\\$').replace('%','%%')
 Path(output).write_text('[Desktop Entry]\nType=Application\nName=System Harbour\nComment=Unified Linux hardware management\nExec="'+quoted+'"\nIcon='+icon+'\nTerminal=false\nCategories=Utility;Settings;\n')
 PY
+# Retire the bundled benchmark after snapshotting the previous installation.
+if [[ -f "$dest/benchmark_demo.py" ]]; then
+  unlink "$dest/benchmark_demo.py"
+fi
 printf 'Installed. Open System Harbour from the application menu, or run:\n  %s\n' "$bin"
 echo 'Open the controller for automatic startup. Manual diagnostics are available if setup needs attention.'

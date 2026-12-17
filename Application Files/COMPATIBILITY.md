@@ -1,4 +1,4 @@
-# Compatibility matrix — 1.9.0-beta.34
+# Compatibility matrix — 1.9.0-beta.36
 
 Feature-level status, not certification. Runtime detection, permissions and device validation take precedence. No new physical hardware has been tested in this release.
 

@@ -74,7 +74,7 @@ class OptionalGPUSafetyTests(unittest.TestCase):
     def test_default_enabled_and_only_auto_health_calls_are_filtered(self):
         self.assertIn('id="gpuSafetyAdvisories" checked',HTML)
         self.assertIn("'desktopHealthAlerts', 'gpuSafetyAdvisories'];",HTML)
-        self.assertIn('holding:systemwideHolding},gpuSafetyMonitoringEnabled()).filter',HTML)
+        self.assertIn('holding:systemwideHolding},gpuSafetyMonitoringEnabled(),lactApprovalState()).filter',HTML)
         self.assertIn('controlPrefsReady&&!enabled&&c.gpu_monitoring',HTML)
         self.assertIn('Automatic GPU advisories paused; this page shows live diagnostics.',HTML)
         session=HTML[HTML.index('function recordSessionSample('):HTML.index('function finishSession(')]

@@ -7,7 +7,7 @@ import platform
 import subprocess
 from pathlib import Path
 
-VERSION = '1.9.0-beta.34'
+VERSION = '1.9.0-beta.36'
 # Representative documented driver families, not a System Harbour verification list.
 CATALOGUE = (
     ('Corsair','Hydro Pro XT / Platinum; iCUE Elite RGB','1.8.1 / 1.14.0'),
