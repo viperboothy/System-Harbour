@@ -10,6 +10,12 @@ System Harbour is a desktop fan controller for SteamOS. View temperatures and fa
 2. Keep both desktop launchers beside the Application Files folder. Open **Install System Harbour**, then **Run System Harbour**. Review any prompts for dependencies or device permissions.
 3. Check that the displayed hardware and sensor readings match your PC before applying changes.
 
+## Packaging releases
+
+Publish a GitHub release or prerelease from a tag that includes the packaging workflow. GitHub Actions builds the SteamOS ZIP from that tag and attaches it to the release. To check the package without publishing, run **Package SteamOS release** from the Actions tab.
+
+Git archives exclude the regression tests. Clone the repository to run them from `Application Files` with `python3 -m unittest -q`.
+
 ## Cooling precautions
 
 This is experimental software. Keep factory cooling active until you have verified device support. Test changes under supervision, avoid running competing fan controllers and keep GPU safety advisories enabled. Restore factory settings if readings become stale or fans behave unexpectedly.
