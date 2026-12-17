@@ -1,0 +1,4 @@
+test_*.py export-ignore
+*_test.py export-ignore
+**/tests export-ignore
+benchmark_demo.py export-ignore
