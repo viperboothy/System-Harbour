@@ -1,0 +1,726 @@
+"""Portable setup and model-aware selection for the local controller."""
+import hashlib
+import base64
+import binascii
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import shlex
+import json
+import time
+import threading
+from lcd_repair import MODEL as LCD_MODEL
+from controller import Controller, TARGETS, EFFECTS, build_command, inspect_aliases, MATCHES, ROOT, parse_telemetry, integer
+
+EXTERNAL_ACTIONS = frozenset(('external_scan','external_apply','external_setup','external_check','external_configure','external_start','external_stop','external_stop_all','external_repair_all','external_diagnostics','external_startup','external_inventory','external_ram_admin','external_auto_prepare'))
+
+MASTER_EFFECTS = ('fixed','rainbow','breathing','spectrum-cycle')
+MASTER_MODE_NAMES = {
+    'fixed': ('static','solid','fixed','steady','constant','static color','static colour','direct','custom'),
+    'rainbow': ('rainbow wave','rainbow'),
+    'breathing': ('breathing','pulse','pulsing'),
+    'spectrum-cycle': ('spectrum cycle','spectrum cycles','color cycle','colour cycle'),
+}
+
+def master_sdk_mode(device, effect, off):
+    modes = device.get('modes', [])
+    if off:
+        mode = next((m for m in modes if m['name'].strip().casefold()=='off' and not m.get('color')), None)
+        if mode: return mode
+        effect='fixed'
+    for name in MASTER_MODE_NAMES[effect]:
+        for mode in modes:
+            if mode['name'].strip().casefold()!=name: continue
+            if effect=='fixed' and not mode.get('color'): continue
+            if effect in ('rainbow','spectrum-cycle') and mode.get('color'): continue
+            return mode
+    return None
+
+ROLES = ('nzxt-rgb','nzxt-kraken','nzxt-fan-hub')
+DASHBOARD_PANELS = ('syncPanel','channelPanel','customPanel','previewPanel','savedPanel','externalPanel','coolingPanel','lcdPanel','hubSpeedPanel','lcdPreviewPanel','readingsPanel','overviewNotificationPanel','profilesPanel','masterCoolingPanel','gpuControlPanel')
+
+def names_from_list(output):
+    # Unfiltered list uses Device; --match can label the same device Result.
+    return re.findall(r'^[ \t]*(?:Device[ \t]+(?:ID[ \t]+|#)|Result[ \t]+#)(\d+):[ \t]*([^\r\n]+?)[ \t]*\r?$', output, re.M)
+
+def capabilities(name):
+    n=name.lower().strip()
+    rgb=[]; fan=False; kraken=False
+    if n in ('nzxt 2023 rgb controller','nzxt rgb controller'): rgb=['sync','led1','led2','led3']
+    elif n in ('nzxt rgb & fan controller','nzxt smart device v2','nzxt smart device (v2)'):
+        rgb=['sync','led1','led2']; fan=True
+    elif n=='nzxt rgb & fan controller (3+6 channels)': fan=True
+    elif n=='nzxt hue 2': rgb=['sync','led1','led2','led3','led4']
+    elif n=='nzxt hue 2 ambient': rgb=['sync','led1','led2']
+    # Keep the previous LCD/cooling whitelist conservative. Other Krakens are discovered only.
+    if n.startswith('nzxt kraken') and ('elite' in n or '2023' in n or '2024 plus' in n or re.search(r'\bz[567]3\b|\bz3\b',n)): kraken=True
+    return {'rgb':rgb,'fan':fan,'kraken':kraken}
+
+def rgb_effects(name):
+    """Conservative intersection with liquidctl 1.16 model-specific modes."""
+    unsupported = {'marquee-3', 'super-breathing'} if (name or '').lower().strip() in ('nzxt 2023 rgb controller','nzxt rgb controller') else set()
+    return [mode for mode in EFFECTS if mode not in unsupported]
+
+def find_liquidctl():
+    candidates=[Path.home()/'.local/share/nzxt-rgb-controller/venv/bin/liquidctl',Path.home()/'liquidctl-env/bin/liquidctl',Path.home()/'.local/bin/liquidctl']
+    found=shutil.which('liquidctl')
+    if found: candidates.append(Path(found))
+    for p in candidates:
+        if p.is_file() and os.access(p,os.X_OK):
+            try:
+                probe=subprocess.run([str(p),'--version'],stdin=subprocess.DEVNULL,capture_output=True,timeout=8)
+                if probe.returncode==0: return str(p.absolute())
+            except (OSError,subprocess.TimeoutExpired): pass
+    return None
+
+class PortableController(Controller):
+    def __init__(self, *args, sudo_fallback=False, **kwargs):
+        super().__init__(*args,**kwargs)
+        self.sudo_fallback=sudo_fallback
+        from cooling_tools import RadiatorBoost
+        self.radiator_boost=RadiatorBoost(self)
+        self.binary=None if self.demo else find_liquidctl()
+        from external_rgb import ExternalRGB
+        self.external=ExternalRGB(self.demo)
+        if not self.demo: self.external.ram_cache=self.config/'ram-inventory.json'
+        self.lcd_repair_enabled=False
+        self.lcd_image_options=(0,False)
+        self.lcd_simple_gif=False
+        self.lcd_restore_only=False
+        self.gif_receipt=self.config/'gif-receipt.json'
+        self.lcd_saved_path=self.config/('demo-lcd-display.json' if self.demo else 'lcd-display.json')
+        self.lcd_saved_status=''
+        self.pending_actions=0
+        self.pending_lock=threading.Lock()
+        self.external_lock=threading.Lock()
+        self.sync_lock=threading.Lock()
+        self.compatibility_entries=None
+        self.compatibility_snapshot=None
+        self.devices=[]; self.selected={r:None for r in ROLES}; self.scanned=False; self.scan_ok=False
+        self.available=bool(self.binary or self.demo or self.override)
+        self.profile={}; self.path=self.config/'unselected-profile.json'
+        self.startup_done=False
+        self.startup_reports=[]
+        self.external_startup_done=False
+        self.master_path=self.config/('demo-master-lighting.json' if self.demo else 'master-lighting.json')
+        self.master_lighting=None
+        try:
+            saved=json.loads(self.master_path.read_text())
+            if isinstance(saved,dict) and isinstance(saved.get('color'),str) and re.fullmatch(r'[0-9a-fA-F]{6}',saved['color']) and type(saved.get('brightness')) is int and 0<=saved['brightness']<=100 and type(saved.get('off')) is bool:
+                self.master_lighting=saved
+                if saved.get('effect','fixed') not in MASTER_EFFECTS: self.master_lighting.pop('effect',None)
+        except (OSError,ValueError): pass
+        self.dashboard_path=self.config/('demo-dashboard.json' if self.demo else 'dashboard.json')
+        self.dashboard_lock=threading.Lock()
+        self.dashboard_visibility={k:True for k in DASHBOARD_PANELS}
+        try:
+            saved=json.loads(self.dashboard_path.read_text())
+            if isinstance(saved,dict):
+                self.dashboard_visibility.update({k:saved[k] for k in DASHBOARD_PANELS if type(saved.get(k)) is bool})
+        except (OSError,ValueError): pass
+        self.dashboard_ui_path=self.config/('demo-dashboard-ui.json' if self.demo else 'dashboard-ui.json')
+        self.dashboard_ui={'autoHide':True}
+        self.dashboard_ui_keys={'autoHide','open.extraLighting',*('open.'+k for k in DASHBOARD_PANELS)}
+        try:
+            saved=json.loads(self.dashboard_ui_path.read_text())
+            if isinstance(saved,dict): self.dashboard_ui.update({k:v for k,v in saved.items() if k in self.dashboard_ui_keys and type(v) is bool})
+        except (OSError,ValueError): pass
+        self.control_preferences_path=self.config/('demo-controls.json' if self.demo else 'controls.json')
+        self.control_preferences={}
+        try:
+            self.control_preferences=self.validate_control_preferences(json.loads(self.control_preferences_path.read_text()))
+        except (OSError,ValueError): pass
+        self.startup_path=self.config/('demo-startup.json' if self.demo else 'startup.json')
+        self.startup_options={'initialize':True,'openrgb':True,'lcd_repair':False}
+        try:
+            saved=json.loads(self.startup_path.read_text())
+            if isinstance(saved,dict):
+                self.startup_options.update({k:saved[k] for k in self.startup_options if type(saved.get(k)) is bool})
+        except (OSError,ValueError): pass
+
+    @staticmethod
+    def validate_control_preferences(options):
+        # UI drafts only: no credentials, permission grants, commands or hardware writes.
+        values=set(['gameProfileSelect', 'syncEffect', 'syncColor', 'syncBrightness', 'extDevice', 'extMode', 'extColor', 'effect', 'speed', 'masterCoolingPreset', 'masterStopTemp', 'masterRadiatorFloor', 'masterCaseFloor', 'radiatorCoolingChoice', 'hubCoolingChoice', 'coolMode', 'duty', 'stopTemp', 'ct0', 'cd0', 'ct1', 'cd1', 'ct2', 'cd2', 'hubFanChannel', 'hubDuty', 'lcdMode', 'imageRotation', 'brightness', 'orientation', 'liveInterval', 'gameProfileName', 'gameLibrary', 'gameId', 'gameBinding', 'monitorRange', 'monitorSensor', 'monitorMetric'])
+        flags=set(['masterRadiatorStop', 'masterGPU', 'masterRadiator', 'masterCase', 'optimiseGIF', 'simpleGIF', 'orientationOffset', 'gpuAutoSave', 'gpuRememberAdmin', 'rememberLCD', 'rememberAuthorisationSelections', 'extReadRam', 'extAutoConfig', 'setupCompleted', 'desktopHealthAlerts', 'gpuSafetyAdvisories'])
+        if not isinstance(options,dict) or any(k not in values|flags|{'gpuDraft','lightingDraft','authorisationDraft'} for k in options):
+            raise ValueError('Invalid control preferences.')
+        for key,value in options.items():
+            if key in values and (not isinstance(value,str) or len(value)>160): raise ValueError('Invalid control value.')
+            if key in flags and type(value) is not bool: raise ValueError('Invalid control toggle.')
+        if 'authorisationDraft' in options:
+            d=options['authorisationDraft']
+            allowed={'gpuFanConfirm','gpuStopLact','masterCoolingConfirm','stopConfirm','lowConfirm','hubConfirm','gpuSystemwideConfirm','staticTestConfirm','extAutoClose'}
+            if not isinstance(d,dict) or any(k not in allowed or type(v) is not bool for k,v in d.items()): raise ValueError('Invalid saved authorisation selections.')
+        if 'lightingDraft' in options:
+            d=options['lightingDraft']
+            if not isinstance(d,dict) or set(d)!={'target','palette'} or d['target'] not in ('sync','led1','led2','led3','led4') or not isinstance(d['palette'],list) or not 1<=len(d['palette'])<=8 or any(not isinstance(c,str) or not re.fullmatch(r'[0-9a-fA-F]{6}',c) for c in d['palette']): raise ValueError('Invalid lighting draft.')
+        if 'gpuDraft' in options:
+            d=options['gpuDraft']
+            if not isinstance(d,dict) or set(d)!={'pci','name','method','preset','zero','static','minimum','floor','points'} or not isinstance(d['pci'],str) or not re.fullmatch(r'[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]',d['pci']) or not isinstance(d['name'],str) or len(d['name'])>160 or d['method'] not in ('factory','auto','custom','static') or d['preset'] not in ('factory','custom','suggested','quiet','cool','full','zero') or type(d['zero']) is not bool: raise ValueError('Invalid GPU draft.')
+            if any(type(d[k]) is not int or not 0<=d[k]<=100 for k in ('static','minimum','floor')) or not isinstance(d['points'],list) or len(d['points'])>10 or any(not isinstance(p,list) or len(p)!=2 or any(type(v) is not int for v in p) or not 0<=p[0]<=120 or not 0<=p[1]<=100 for p in d['points']): raise ValueError('Invalid GPU draft values.')
+        return options
+
+    def save_control_preferences(self,options):
+        from managed_rgb import ManagedRGB
+        options=self.validate_control_preferences(options)
+        with self.dashboard_lock:
+            updated={**self.control_preferences,**options}
+            if updated!=self.control_preferences or not self.control_preferences_path.is_file():
+                ManagedRGB.atomic_json(self.control_preferences_path,updated)
+                self.control_preferences=updated
+            return updated.copy()
+
+    def save_dashboard(self,options):
+        if not isinstance(options,dict) or any(k not in DASHBOARD_PANELS or type(v) is not bool for k,v in options.items()):
+            raise ValueError('Invalid dashboard preferences.')
+        from managed_rgb import ManagedRGB
+        with self.dashboard_lock:
+            updated={**self.dashboard_visibility,**options}
+            ManagedRGB.atomic_json(self.dashboard_path,updated)
+            self.dashboard_visibility=updated
+            return updated.copy()
+
+    def save_dashboard_ui(self,options):
+        if not isinstance(options,dict) or any(k not in self.dashboard_ui_keys or type(v) is not bool for k,v in options.items()):
+            raise ValueError('Invalid dashboard layout preferences.')
+        from managed_rgb import ManagedRGB
+        with self.dashboard_lock:
+            updated={**self.dashboard_ui,**options}
+            ManagedRGB.atomic_json(self.dashboard_ui_path,updated)
+            self.dashboard_ui=updated
+            return updated.copy()
+
+    def save_startup(self,options):
+        if not isinstance(options,dict) or any(k not in self.startup_options or type(v) is not bool for k,v in options.items()):
+            raise ValueError('Invalid startup preferences.')
+        updated={**self.startup_options,**options}
+        # Same-directory atomic replacement; demo preferences never affect real hardware.
+        from managed_rgb import ManagedRGB
+        ManagedRGB.atomic_json(self.startup_path,updated)
+        self.startup_options=updated
+
+    def startup(self):
+        if self.startup_done:
+            return self.startup_reports.copy()
+        self.startup_done=True
+        reports=self.scan()
+        self.startup_reports=reports
+        if not self.startup_options['initialize']:
+            reports.append(dict(ok=True,command='Automatic initialization',output='Disabled in startup preferences.'))
+            return reports
+        # One initialize per uniquely selected model; a combined hub can serve two roles.
+        attempted={}
+        for role,flag in (('nzxt-rgb','initialized'),('nzxt-kraken','kraken_initialized'),('nzxt-fan-hub','hub_fan_initialized')):
+            name=self.selected.get(role)
+            if not name: continue
+            if name not in attempted:
+                r=self.run(['initialize'],role)
+                reports.append(r); attempted[name]=r
+            r=attempted[name]; setattr(self,flag,r['ok'])
+            if role=='nzxt-kraken' and r['ok']:
+                status=self.run(['status'],role); reports.append(status)
+                self.telemetry=parse_telemetry(status['output']) if status['ok'] else {}
+                if not (0 < self.telemetry.get('liquid',0) < 60 and self.telemetry.get('pump',0)>0):
+                    self.kraken_initialized=False
+                    reports.append(dict(ok=False,command='Kraken startup safety check',output='Valid coolant and nonzero pump RPM required. Check physical cooling before applying settings.'))
+                if self.kraken_initialized and self.startup_options['lcd_repair'] and name==LCD_MODEL:
+                    if re.search(r'(?im)^.*Firmware version\s*:?\s*1\.1\.0\s*$',r['output']):
+                        reports.extend(self.lcd_repair_action('lcd_repair_enable',{'approved':True}))
+                    else:
+                        reports.append(dict(ok=False,command='Remembered LCD repair',output='Firmware 1.1.0 not confirmed; original driver retained.'))
+        self.restore_saved_lcd(reports)
+        if not any(self.selected.values()):
+            reports.append(dict(ok=False,command='Automatic initialization',output='No unambiguous supported device selected.'))
+        return reports
+
+    def execute(self,args):
+        cmd=[*([shutil.which('sudo'),'-n'] if self.sudo_fallback and shutil.which('sudo') else []),self.binary,*args]
+        label=shlex.join([str(x) for x in cmd]);
+        if not self.binary: return dict(ok=False,command='liquidctl '+shlex.join(args),output='Liquidctl not found. Open Setup → Install liquidctl.')
+        try:
+            p=subprocess.run(cmd,stdin=subprocess.DEVNULL,capture_output=True,text=True,errors='replace',timeout=3 if getattr(self,'live_poll',False) else (120 if 'screen' in args else 20))
+            out='\n'.join(t.strip() for t in (p.stdout,p.stderr) if t.strip())
+            return dict(ok=p.returncode==0,command=label,output=out or ('Completed (no output).' if p.returncode==0 else f'Exit {p.returncode}'))
+        except (OSError,subprocess.TimeoutExpired) as e: return dict(ok=False,command=label,output=str(e))
+
+    def choices(self,role):
+        key={'nzxt-rgb':'rgb','nzxt-kraken':'kraken','nzxt-fan-hub':'fan'}[role]
+        return [d for d in self.devices if d['usable'] and d['caps'][key]]
+
+    def choose(self,role,name):
+        if role not in ROLES or (name is not None and name not in [d['name'] for d in self.choices(role)]): raise ValueError('Select a detected compatible device.')
+        if self.selected[role]==name: return
+        self.selected[role]=name
+        if role=='nzxt-rgb':
+            self.initialized=False; self.profile={}
+            self.path=self.config/(('demo-' if self.demo else '')+'lighting-'+hashlib.sha256((name or '').encode()).hexdigest()[:16]+'.json')
+            try:
+                data=json.loads(self.path.read_text())
+                if isinstance(data,dict):
+                    for t,s in data.items():
+                        if t not in self.rgb_targets() or s.get('target')!=t: continue
+                        build_command(s)
+                        if s.get('effect') in rgb_effects(name): self.profile[t]=s
+            except (OSError,ValueError,AttributeError): pass
+        elif role=='nzxt-kraken': self.kraken_initialized=False; self.cooling=None; self.telemetry={}; self.lcd_repair_enabled=False
+        else: self.hub_fan_initialized=False
+
+    def rgb_targets(self):
+        return next((d['caps']['rgb'] for d in self.choices('nzxt-rgb') if d['name']==self.selected['nzxt-rgb']),[])
+
+    def scan(self):
+        self.lcd_repair_enabled=False
+        self.binary=None if self.demo else find_liquidctl()
+        self.available=bool(self.binary or self.demo or self.override)
+        if self.demo:
+            result=dict(ok=True,command='DEMO liquidctl list',output='Device #0: NZXT 2023 RGB Controller\nDevice #1: NZXT Kraken 2024 Elite RGB\nDevice #2: NZXT RGB & Fan Controller (3+6 channels)')
+        else: result=self.execute(['list'])
+        entries=names_from_list(result['output']) if result['ok'] else []
+        self.compatibility_entries=entries if result['ok'] else None
+        self.compatibility_snapshot=None
+        self.devices=[]; self.scanned=True; self.scan_ok=bool(result['ok'])
+        reports=[result]
+        for ident,name in entries:
+            if not name.lower().startswith('nzxt'): continue
+            duplicate=sum(name.lower() in n.lower() for _,n in entries)!=1
+            d=dict(id=ident,name=name,caps=capabilities(name),usable=False,reason='Ambiguous device name; disconnect duplicate devices before controlling.' if duplicate else 'Not yet checked')
+            if not duplicate:
+                status=dict(ok=True,command='DEMO status',output='Simulated status') if self.demo else self.execute(['--match',name,'status'])
+                reports.append(status); d['usable']=status['ok']; d['reason']='Status command passed' if status['ok'] else 'Status failed: '+status['output'][:300]
+            if duplicate: reports.append(dict(ok=False,command='NZXT device selection',output=name+': '+d['reason']))
+            self.devices.append(d)
+        for role in ROLES:
+            choices=self.choices(role); names=[d['name'] for d in choices]
+            # A rescan invalidates previously initialized cooling and lighting state.
+            old=self.selected[role]; self.choose(role,None)
+            self.choose(role,old if old in names else names[0] if len(names)==1 else None)
+        if not self.demo:
+            usb=[]
+            for p in Path('/sys/bus/usb/devices').glob('*'):
+                try:
+                    if (p/'idVendor').read_text().strip().lower()=='1e71':
+                        usb.append('1e71:'+ (p/'idProduct').read_text().strip()+' '+((p/'product').read_text().strip() if (p/'product').exists() else 'NZXT USB device'))
+                except OSError: pass
+            reports.append(dict(ok=bool(usb or self.devices),command='NZXT USB inventory',output='\n'.join(usb) or 'No NZXT USB vendor ID found. Device detection is based on liquidctl.'))
+        if not self.devices: reports.append(dict(ok=False,command='NZXT discovery',output='No NZXT device confirmed. Check USB, liquidctl support/version and permissions.'))
+        return reports
+
+    def run(self,args,device='nzxt-rgb'):
+        if self.override and not self.demo: return super().run(args,device)
+        name=self.selected.get(device)
+        if not name: return dict(ok=False,command=device,output='Scan hardware and select a compatible device first.')
+        if device=='nzxt-rgb' and len(args)>=4 and args[0]=='set' and args[2]=='color' and args[3] not in rgb_effects(name):
+            return dict(ok=False,command=device,output=f'Effect {args[3]} is not supported by {name}. Choose a different effect.')
+        if self.demo:
+            if args==['list']: return dict(ok=True,command='DEMO list',output='Device ID 0: '+name)
+            return super().run(args,device)
+        check=self.execute(['--match',name,'list'])
+        if not check['ok'] or [n for _,n in names_from_list(check['output'])]!=[name]:
+            return dict(ok=False,command=check['command'],output='Device selection changed or is ambiguous; rescan. '+check['output'])
+        if args==['list']: return dict(ok=True,command=check['command'],output='Device ID 0: '+name)
+        if args[:1]==['set'] and device=='nzxt-rgb' and args[1] not in self.rgb_targets():
+            return dict(ok=False,command=device,output='Unsupported lighting channel.')
+        if device=='nzxt-kraken' and name==LCD_MODEL and self.lcd_repair_enabled and args[:3]==['set','lcd','screen'] and ((len(args)==5 and args[3] in ('static','gif')) or args==['set','lcd','screen','liquid']):
+            rotation,optimise=self.lcd_image_options
+            extra=(['--image-rotation',str(rotation)] if rotation else [])+(['--simple-gif'] if self.lcd_simple_gif and args[3]=='gif' else ['--optimise-gif'] if optimise and args[3]=='gif' else [])
+            if args[3]=='gif': extra=['--gif-receipt',str(self.gif_receipt),*(['--reuse-only'] if self.lcd_restore_only else []),*extra]
+            return self.lcd_process([*extra,'--match',name,*args])
+        return self.execute(['--match',name,*args])
+
+    @staticmethod
+    def validate_saved_lcd(record):
+        if not isinstance(record,dict) or set(record)!={'device','mime','settings'} or not isinstance(record['device'],str) or not 0<len(record['device'])<=200 or not isinstance(record['settings'],dict):
+            raise ValueError('Invalid saved display.')
+        settings=record['settings']; mode=settings.get('mode')
+        if mode=='liquid':
+            if set(settings)!={'mode'} or record['mime'] is not None: raise ValueError('Invalid saved coolant display.')
+            return record
+        if mode not in ('static','gif') or set(settings)!={'mode','image','image_rotation','optimise_gif','simple_gif'}: raise ValueError('Invalid saved image settings.')
+        image=settings['image']
+        if not isinstance(image,str) or len(image)>7*1024*1024: raise ValueError('Invalid saved image.')
+        try: data=base64.b64decode(image,validate=True)
+        except (ValueError,TypeError,binascii.Error): raise ValueError('Invalid saved image encoding.')
+        if not 0<len(data)<=5*1024*1024: raise ValueError('Invalid saved image size.')
+        mime=('image/gif' if mode=='gif' and data[:6] in (b'GIF87a',b'GIF89a') else 'image/png' if mode=='static' and data.startswith(b'\x89PNG\r\n\x1a\n') else 'image/jpeg' if mode=='static' and data.startswith(b'\xff\xd8\xff') else None)
+        if not mime or record['mime']!=mime: raise ValueError('Invalid saved image format.')
+        if type(settings['image_rotation']) is not int or settings['image_rotation'] not in (0,90,180,270) or type(settings['optimise_gif']) is not bool or type(settings['simple_gif']) is not bool or (settings['simple_gif'] and (settings['optimise_gif'] or mode!='gif')): raise ValueError('Invalid saved image preparation.')
+        return record
+
+    def read_saved_lcd(self):
+        try:
+            if self.lcd_saved_path.stat().st_size>8*1024*1024: raise ValueError('Saved display too large.')
+            return self.validate_saved_lcd(json.loads(self.lcd_saved_path.read_text()))
+        except (OSError,ValueError): return None
+
+    def remember_applied_lcd(self,settings):
+        from managed_rgb import ManagedRGB
+        mode=settings['mode']; device=self.selected.get('nzxt-kraken')
+        if mode=='liquid': record={'device':device,'mime':None,'settings':{'mode':'liquid'}}
+        else:
+            image=settings['image']; data=base64.b64decode(image,validate=True)
+            mime='image/gif' if mode=='gif' else 'image/png' if data.startswith(b'\x89PNG\r\n\x1a\n') else 'image/jpeg'
+            record={'device':device,'mime':mime,'settings':{'mode':mode,'image':image,'image_rotation':settings.get('image_rotation',0),'optimise_gif':settings.get('optimise_gif',False),'simple_gif':settings.get('simple_gif',False)}}
+        ManagedRGB.atomic_json(self.lcd_saved_path,self.validate_saved_lcd(record))
+        self.lcd_saved_status='Saved display command accepted; verify physical LCD.'
+
+    def restore_saved_lcd(self,reports):
+        record=self.read_saved_lcd()
+        if not record or not self.kraken_initialized or record['device']!=self.selected.get('nzxt-kraken'): return
+        settings=record['settings']
+        # Restore only after successful normal initialization and any required repair approval.
+        if record['device']==LCD_MODEL and not self.lcd_repair_enabled and settings['mode'] in ('static','gif'):
+            self.lcd_saved_status='Saved graphic retained; enable the approved LCD repair before reapplying.'
+            reports.append(dict(ok=True,command='Saved LCD display',output=self.lcd_saved_status))
+            return
+        try:
+            start=len(reports)
+            self.lcd_restore_only=True
+            try: self.kraken_action('lcd',settings,reports)
+            finally: self.lcd_restore_only=False
+            if any('GIF reuse unavailable; no upload attempted.' in r.get('output','') for r in reports[start:]):
+                self.lcd_saved_status='Saved GIF retained; no verified slot to reuse. Apply manually if the LCD needs restoring.'
+                return
+            self.lcd_saved_status='Saved display restored; verify physical LCD.' if len(reports)>start and all(r['ok'] for r in reports[start:]) else 'Saved display could not be restored; reapply or check Diagnostics.'
+        except (ValueError,OSError) as e:
+            self.lcd_saved_status='Saved display could not be restored; reapply or check Diagnostics.'
+            reports.append(dict(ok=False,command='Restore saved LCD display',output=str(e)))
+
+    def kraken_action(self,action,settings,results):
+        start=len(results)
+        if action=='lcd' and isinstance(settings,dict) and settings.get('mode')=='static' and not self.demo:
+            self.gif_receipt.unlink(missing_ok=True)
+        self._kraken_action_impl(action,settings,results)
+        if action=='lcd' and isinstance(settings,dict) and settings.get('mode') in ('liquid','static','gif') and len(results)>start and all(r['ok'] for r in results[start:]):
+            try: self.remember_applied_lcd(settings)
+            except (OSError,ValueError) as e: results.append(dict(ok=False,command='Save LCD display',output='Display command accepted but settings could not be saved: '+str(e)))
+
+    def _kraken_action_impl(self,action,settings,results):
+        if action=='lcd' and isinstance(settings,dict) and settings.get('mode') in ('static','gif'):
+            rotation=settings.get('image_rotation',0); optimise=settings.get('optimise_gif',False); simple=settings.get('simple_gif',False)
+            if type(rotation) is not int or rotation not in (0,90,180,270) or type(optimise) is not bool or type(simple) is not bool or (simple and (optimise or settings['mode']!='gif')):
+                raise ValueError('Invalid image preparation settings.')
+            if (rotation or optimise or simple) and not (self.lcd_repair_enabled and self.selected.get('nzxt-kraken')==LCD_MODEL):
+                raise ValueError('Enable experimental LCD repair to use image rotation or GIF optimisation on the 2023 Elite.')
+            self.lcd_image_options=(rotation,optimise and settings['mode']=='gif')
+            self.lcd_simple_gif=simple
+            try: return super().kraken_action(action,settings,results)
+            finally: self.lcd_image_options=(0,False); self.lcd_simple_gif=False
+        return super().kraken_action(action,settings,results)
+
+    def lcd_process(self,args):
+        label='Experimental LCD repair'
+        if self.demo or self.override or self.sudo_fallback or not self.binary:
+            return dict(ok=False,command=label,output='Requires a normal unprivileged liquidctl installation; no sudo or custom CLI.')
+        python=Path(self.binary).parent/'python'
+        if not python.is_file():
+            return dict(ok=False,command=label,output='Cannot locate the liquidctl environment Python executable.')
+        cmd=[str(python),str(ROOT/'lcd_repair.py'),*args]
+        try:
+            p=subprocess.run(cmd,stdin=subprocess.DEVNULL,capture_output=True,text=True,errors='replace',timeout=120 if args!=['--check'] else 15)
+            out='\n'.join(t.strip() for t in (p.stdout,p.stderr) if t.strip())
+            return dict(ok=p.returncode==0 and not re.search(r'(?im)^\s*(?:ERROR|CRITICAL)\b',out),command=shlex.join(cmd),output=out or ('Completed (no output). Verify the physical display.' if p.returncode==0 else f'Exit {p.returncode}'))
+        except (OSError,subprocess.TimeoutExpired) as e:
+            return dict(ok=False,command=label,output=str(e))
+
+    def lcd_repair_action(self,action,settings):
+        if action=='lcd_repair_disable':
+            self.lcd_repair_enabled=False
+            return [dict(ok=True,command='LCD repair',output='Disabled; original driver remains untouched.')]
+        if settings.get('approved') is not True or self.selected.get('nzxt-kraken')!=LCD_MODEL or not self.kraken_initialized:
+            return [dict(ok=False,command='LCD repair',output='Select and initialize the 2023 Elite, then explicitly approve the experimental repair.')]
+        results=[]
+        if not self.checked_device('nzxt-kraken',results): return results
+        r=self.lcd_process(['--check']); results.append(r)
+        self.lcd_repair_enabled=r['ok']
+        return results
+
+    def checked_device(self,device,results):
+        r=self.run(['list'],device); results.append(r); return r['ok'] and bool(self.selected.get(device))
+
+    def diagnostics(self):
+        reports=self.scan()
+        if not self.demo:
+            self.binary=find_liquidctl()
+            reports.append(dict(ok=bool(self.binary),command='Liquidctl location',output=self.binary or 'Missing or broken; use Install liquidctl.'))
+            if self.binary: reports.append(self.execute(['--version']))
+            try:
+                p=subprocess.run(['bash','-ic','builtin alias nzxt-rgb; builtin alias nzxt-kraken'],stdin=subprocess.DEVNULL,capture_output=True,text=True,errors='replace',timeout=8)
+                found={}
+                for line in p.stdout.splitlines():
+                    try:
+                        outer=shlex.split(line)
+                        if len(outer)==2 and outer[0]=='alias':
+                            name,body=outer[1].split('=',1); found[name]=shlex.split(body)
+                    except ValueError: pass
+                for name,match in MATCHES.items():
+                    args=found.get(name,[]); args=args[1:] if args and args[0]=='sudo' else args
+                    valid=bool(self.binary and len(args)==3 and args[0]==self.binary and args[1]=='--match' and args[2] in (match,self.selected.get(name)))
+                    reports.append(dict(ok=valid,command='alias '+name,output='Definition matches liquidctl; hardware status checked below.' if valid else 'Missing or different; aliases are optional. Use Repair aliases if desired.'))
+            except (OSError,subprocess.TimeoutExpired) as e:
+                reports.append(dict(ok=False,command='Bash inspection',output=str(e)))
+        return reports
+
+    def repair(self,kind):
+        if kind not in ('install','update','aliases','permissions'): raise ValueError('Unknown setup option.')
+        if self.demo: return [dict(ok=True,command='DEMO setup',output='No changes made in demo mode.')]
+        if kind=='aliases' and not self.binary: raise ValueError('Install liquidctl first.')
+        terminal=shutil.which('konsole')
+        if not terminal: return [dict(ok=False,command='Open setup terminal',output='Konsole not found. Run: '+shlex.join(['bash',str(ROOT/'setup.sh'),kind,self.binary or '',self.selected['nzxt-rgb'] or 'RGB Controller',self.selected['nzxt-kraken'] or 'Kraken']))]
+        subprocess.Popen([terminal,'--hold','-e','bash',str(ROOT/'setup.sh'),kind,self.binary or '',self.selected['nzxt-rgb'] or 'RGB Controller',self.selected['nzxt-kraken'] or 'Kraken'],stdin=subprocess.DEVNULL,start_new_session=True)
+        return [dict(ok=True,command='Open setup terminal',output='Setup opened in Konsole. Review and confirm there; then return and click Scan hardware. No repair success is assumed.')]
+
+    def live_readings(self):
+        """Read only; never initialize, set speeds or write profiles. Skip busy devices."""
+        with self.pending_lock:
+            pending=self.pending_actions
+        if pending or not self.lock.acquire(blocking=False):
+            return {'busy': True}
+        try:
+            self.live_poll = True
+            readings = {}
+            for role in ('nzxt-kraken', 'nzxt-fan-hub'):
+                name = self.selected.get(role)
+                if not name:
+                    readings[role] = {'device': None, 'ok': False, 'values': {}, 'error': 'No compatible device selected.'}
+                    continue
+                if self.demo and role == 'nzxt-fan-hub':
+                    r = {'ok': True, 'output': 'Fan 1 speed 650 rpm\nFan 2 speed 720 rpm\nFan 3 speed 0 rpm'}
+                else:
+                    r = self.run(['status'], role)
+                raw = r['output']
+                values = parse_telemetry(raw) if r['ok'] and role == 'nzxt-kraken' else {}
+                if values and role == 'nzxt-kraken':
+                    for key, duty in re.findall(r'(?i)\b(Pump|Fan)\s+duty\s*:?\s*(\d+)\s*%', raw):
+                        if 0 <= int(duty) <= 100: values[key.lower()+'_duty'] = int(duty)
+                if r['ok']:
+                    for channel, rpm in re.findall(r'(?im)^\s*Fan\s*(\d+)\s+speed\s*:?\s*(\d+)\s*rpm\b', raw):
+                        values['fan'+channel] = int(rpm)
+                readings[role] = {'device': name, 'ok': bool(r['ok'] and values), 'values': values,
+                    'error': '' if r['ok'] and values else ('No supported sensor readings in status output.' if r['ok'] else raw[:500]),
+                    'timestamp': time.time()}
+            return {'busy': False, 'readings': readings}
+        finally:
+            self.live_poll = False
+            self.lock.release()
+
+    def details(self):
+        from hardware_capabilities import nzxt_features
+        from cooler_adapters import discovery
+        external=self.external.state()
+        features=nzxt_features(self.devices,self.scan_ok)
+        features['external_rgb']=external['capability']
+        return dict(compatible_coolers=discovery(self.compatibility_entries or []),cooler_scan_complete=self.compatibility_entries is not None,capabilities=features,devices=self.devices,selected=self.selected.copy(),scanned=self.scanned,scan_ok=self.scan_ok,rgb_targets=self.rgb_targets(),rgb_effects=rgb_effects(self.selected.get('nzxt-rgb')),binary=self.binary,portable=True,external=external,lcd_repair_enabled=self.lcd_repair_enabled,startup_options=self.startup_options.copy(),startup_done=self.startup_done,external_startup_done=self.external_startup_done,master_lighting=self.master_lighting,dashboard_visibility=self.dashboard_visibility.copy(),dashboard_ui=self.dashboard_ui.copy(),control_preferences=self.control_preferences.copy())
+
+    def state(self):
+        state=super().state(); state.update(self.details()); return state
+
+    def compatibility_action(self, options):
+        from cooler_adapters import LiquidctlReader, simulation, snapshot, report_view
+        import tempfile
+        if not isinstance(options,dict): raise ValueError('Expected compatibility options.')
+        operation=options.get('operation'); scenario=options.get('scenario')
+        if operation not in ('refresh','probe','simulate','export'): raise ValueError('Unknown compatibility operation.')
+        if operation=='simulate' or scenario is not None or self.demo:
+            if operation=='probe': raise ValueError('Simulation never probes physical hardware.')
+            data=simulation(scenario or 'kraken')
+            if operation=='export': return self.export_compatibility(report_view(data), tempfile)
+            return {'ok':True,'report':report_view(data)}
+        if operation=='export':
+            if self.compatibility_snapshot is None: raise ValueError('Refresh compatibility first.')
+            return self.export_compatibility(report_view(self.compatibility_snapshot), tempfile)
+        if self.radiator_boost.active or not self.lock.acquire(blocking=False):
+            raise ValueError('A hardware operation is active. Try again when idle.')
+        try:
+            reader=LiquidctlReader(self.binary)
+            if operation=='refresh':
+                data=snapshot(reader.list())
+            else:
+                if self.compatibility_snapshot is None: raise ValueError('Refresh compatibility first.')
+                model=options.get('model')
+                if not isinstance(model,str) or not any(r['model']==model and r['family']!='NZXT' and not r['ambiguous'] for r in self.compatibility_snapshot['devices']):
+                    raise ValueError('Choose a detected, unambiguous cooler.')
+                row=reader.probe(model)
+                data={**self.compatibility_snapshot,'devices':[row if r['model']==model else r for r in self.compatibility_snapshot['devices']]}
+            self.compatibility_snapshot=data
+            return {'ok':True,'report':report_view(data)}
+        finally: self.lock.release()
+
+    def export_compatibility(self, data, tempfile):
+        self.config.mkdir(parents=True,exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode='w',encoding='utf-8',dir=self.config,prefix='compatibility-',suffix='.json',delete=False) as f:
+            json.dump(data,f,indent=2,ensure_ascii=False)
+        return {'ok':True,'path':f.name}
+
+    def action(self,action,settings=None):
+        if action=='compatibility': return self.compatibility_action(settings)
+        if action in ('fan_calibrate','motherboard_boost','radiator_boost_start','radiator_boost_stop'):
+            from cooling_tools import calibrate,motherboard_boost
+            options=settings or {}
+            if action=='radiator_boost_start': return {'ok':True,**self.radiator_boost.start(options)}
+            if action=='radiator_boost_stop':
+                state=self.radiator_boost.stop(); return {'ok':not state['active'] and state['recovery_ok'] is not False,**state}
+            with self.lock:
+                if self.radiator_boost.active: raise ValueError('Stop CPU radiator test first.')
+                if action=='fan_calibrate': return calibrate(self,options)
+                if self.demo: raise ValueError('Motherboard testing requires real hardware.')
+                return motherboard_boost(options.get('id'),options.get('confirmed'))
+        if getattr(self,'radiator_boost',None) and self.radiator_boost.active and action=='cooling' and isinstance(settings,dict) and settings.get('mode')=='full':
+            self.radiator_boost.stop()
+        if getattr(self,'radiator_boost',None) and self.radiator_boost.active and action in ('cooling','kraken_init','static_nzxt_test','startup','scan','select_device','repair','diagnostics'):
+            raise ValueError('Stop CPU radiator test in Settings → Cooling before changing hardware.')
+        if action=='lcd_saved':
+            with self.lock:
+                record=self.read_saved_lcd()
+                return {'ok':True,'display':record if record and record['device']==self.selected.get('nzxt-kraken') else None,'status':self.lcd_saved_status}
+        if action=='control_preferences':
+            return {'ok':True,'control_preferences':self.save_control_preferences(settings)}
+        if action=='dashboard_ui_preferences':
+            return {'ok':True,'dashboard_ui':self.save_dashboard_ui(settings)}
+        if action=='dashboard_preferences':
+            return {'ok':True,'dashboard_visibility':self.save_dashboard(settings)}
+        if action=='sync_rgb':
+            with self.sync_lock: return self.sync_rgb(settings or {})
+        # OpenRGB uses a separate, NZXT-excluded backend. Do not starve Kraken status
+        # while downloading, waiting for the GUI, or starting the SDK.
+        if action in EXTERNAL_ACTIONS:
+            return self._action(action,settings)
+        with self.pending_lock: self.pending_actions+=1
+        try: return self._action(action,settings)
+        finally:
+            with self.pending_lock: self.pending_actions-=1
+
+    def sync_rgb(self,settings):
+        """Apply a shared native effect to the selected NZXT hub and discovered SDK devices.
+        Never start a scan, install software, or enable a detector as part of sync.
+        The independent locks allow Kraken monitoring between commands.
+        """
+        color=settings.get('color','')
+        if not isinstance(color,str) or not re.fullmatch(r'[0-9a-fA-F]{6}',color): raise ValueError('Invalid sync colour.')
+        if type(settings.get('off',False)) is not bool: raise ValueError('Invalid off setting.')
+        effect=settings.get('effect','fixed')
+        if effect not in MASTER_EFFECTS: raise ValueError('Unsupported system lighting effect.')
+        off=settings.get('off',False); results=[]; applied=0; skipped=0; native_unscaled=[]
+        rgb_only=settings.get('rgb_only',False)
+        if type(rgb_only) is not bool: raise ValueError('Invalid RGB-only flag.')
+        # Brightness is opt-in to preserve old clients; scale the unmodified chosen
+        # RGB colour once, not the previously dimmed output. LCD uses native percent.
+        brightness=integer(settings['brightness'],0,100,'System brightness') if 'brightness' in settings else None
+        if brightness is not None:
+            if off: brightness=0
+            color=''.join(f'{(int(color[i:i+2],16)*brightness+50)//100:02x}' for i in (0,2,4))
+            off=off or brightness==0
+        preference={'color':settings['color'].lower(),'brightness':settings['brightness'],'off':off} if brightness is not None else None
+        if preference is not None and effect!='fixed': preference['effect']=effect
+        lcd_applied=None
+        dashboard_rgb={'nzxt':None,'external':{},'lcd_brightness':None}
+        # Only use the selected, initialized NZXT controller; no extra initialization.
+        if self.initialized and 'sync' in self.rgb_targets():
+            hub_effect='off' if off else {'fixed':'fixed','rainbow':'spectrum-wave','breathing':'breathing'}.get(effect)
+            if hub_effect is None:
+                skipped+=1; results.append(dict(ok=True,pending=True,command='NZXT lighting',output='Skipped: no equivalent native effect. Lighting unchanged.'))
+            else:
+                r=self.action('apply',{'target':'sync','effect':hub_effect,'colors':[] if hub_effect in ('off','spectrum-wave') else [color],'speed':'normal'})
+                results.extend(r['results']); applied+=int(r['ok'])
+                if r['ok']: dashboard_rgb['nzxt']={'target':'sync','effect':hub_effect,'colors':[] if hub_effect in ('off','spectrum-wave') else [color],'speed':'normal'}
+                if r['ok'] and hub_effect=='spectrum-wave' and brightness not in (None,100): native_unscaled.append('NZXT lighting')
+        else:
+            skipped+=1; results.append(dict(ok=True,pending=True,command='NZXT lighting',output='Skipped: no initialized compatible RGB hub selected.'))
+        with self.external_lock:
+            devices=list(self.external.devices)
+            if not devices:
+                skipped+=1;failed=self.external.connection_status.startswith(('SDK unavailable','SDK request failed'));results.append(dict(ok=not failed,pending=not failed,command='OpenRGB lighting',output=('OpenRGB connection needs attention. '+self.external.connection_status if failed else 'Skipped: no scanned external RGB devices. Open Settings to start the approved backend.')))
+            elif any(d.get('nzxt') for d in devices):
+                skipped+=len(devices);results.append(dict(ok=False,command='OpenRGB lighting',output='Skipped: NZXT conflict detected.'))
+            else:
+                for d in devices:
+                    mode=master_sdk_mode(d,effect,off)
+                    if not d.get('usable') or not mode:
+                        skipped+=1; results.append(dict(ok=True,pending=True,command=d['name'],output='Skipped: selected effect unavailable; lighting unchanged.'));continue
+                    rr=self.external.action('external_apply',{'key':d['key'],'mode':mode['name'],'color':'000000' if off else color})
+                    results.extend(rr);applied+=int(all(x['ok'] for x in rr))
+                    if rr and all(x['ok'] for x in rr): dashboard_rgb['external'][d['key']]={'mode':mode['name'],'color':'000000' if off else color,'uses_color':bool(mode.get('color'))}
+                    if not off and not mode.get('color') and brightness not in (None,100) and all(x['ok'] for x in rr): native_unscaled.append(d['name'])
+        if brightness is not None and not rgb_only:
+            if self.kraken_initialized and self.selected.get('nzxt-kraken'):
+                r=self.action('lcd',{'mode':'brightness','value':brightness})
+                results.extend(r['results']); applied+=int(r['ok'])
+                if r['ok']: lcd_applied=brightness;dashboard_rgb['lcd_brightness']=brightness
+            else:
+                skipped+=1;results.append(dict(ok=True,pending=True,command='Kraken LCD brightness',output='Skipped: no initialized compatible Kraken selected.'))
+        ok=bool(applied) and all(r['ok'] for r in results)
+        if ok and preference is not None:
+            try:
+                from managed_rgb import ManagedRGB
+                ManagedRGB.atomic_json(self.master_path,preference)
+                self.master_lighting=preference
+            except OSError as e:
+                results.append(dict(ok=False,command='Save master lighting',output=str(e)))
+                ok=False
+        result=self.state()
+        result.update(ok=ok,results=results,sync_lcd_brightness=lcd_applied,sync_dashboard=dashboard_rgb,sync_summary=f'{applied} target(s) accepted; {skipped} skipped. '+('See Developer console for failures.' if not ok else 'Verify physical LEDs.')+(' Native effect brightness not adjustable: '+', '.join(native_unscaled)+'.' if native_unscaled else ''))
+        return result
+
+    def _action(self,action,settings=None):
+        if action in ('startup','startup_preferences'):
+            with self.lock:
+                if action=='startup':
+                    if self.radiator_boost.active: raise ValueError('Stop CPU radiator test first.')
+                    results=self.startup()
+                else:
+                    # LCD approval is persisted only by a successful explicit repair enable.
+                    if 'lcd_repair' in (settings or {}): raise ValueError('Use LCD repair controls to approve or disable repair.')
+                    self.save_startup(settings or {})
+                    results=[dict(ok=True,command='Startup preferences',output='Saved for next launch.')]
+            result=self.state(); result.update(ok=all(r['ok'] for r in results),results=results); return result
+        if action in ('lcd_repair_enable','lcd_repair_disable'):
+            with self.lock:
+                results=self.lcd_repair_action(action,settings or {})
+                if all(r['ok'] for r in results):
+                    remember=action=='lcd_repair_enable' and (settings or {}).get('remember') is True
+                    self.save_startup({'lcd_repair':remember})
+            result=self.state(); result.update(ok=all(r['ok'] for r in results),results=results); return result
+        if action in EXTERNAL_ACTIONS:
+            with self.external_lock:
+                if action=='external_startup':
+                    if self.external_startup_done:
+                        results=[dict(ok=True,command='OpenRGB startup',output='Already checked this session.')]
+                    else:
+                        self.external_startup_done=True
+                        results=self.external.action(action,{}) if self.startup_options['openrgb'] else [dict(ok=True,command='OpenRGB startup',output='Automatic OpenRGB startup disabled.')]
+                        if not self.startup_options['openrgb'] and not self.demo:
+                            results=self.external.pending('Automatic OpenRGB startup disabled. Approve selected hardware in Settings to run a manual scan.')+self.external.check_inventory()
+                        if self.startup_options['openrgb'] and not all(r['ok'] for r in results) and not self.demo:
+                            # Read-only diagnostics, preserving the actual startup failure message.
+                            try:
+                                diagnostic=self.external.diagnostics()
+                                results.append(dict(ok=True,command='Automatic OpenRGB diagnostics',output=diagnostic))
+                            except (OSError,ValueError,subprocess.TimeoutExpired) as e:
+                                results.append(dict(ok=False,command='Automatic OpenRGB diagnostics',output=str(e)))
+                else:
+                    options=settings or {}
+                    if action=='external_repair_all' and options.get('approved') is True and options.get('unified') is True:
+                        # Persist opt-out before starting a new detector test. A freeze must not trigger another scan on reboot.
+                        self.save_startup({'openrgb':False})
+                        results=self.external.action(action,options)
+                        if options.get('start_on_launch') is True and all(r['ok'] for r in results) and any(d['usable'] for d in self.external.devices) and (self.demo or self.external.manager.verified_detectors()):
+                            self.save_startup({'openrgb':True})
+                    else: results=self.external.action(action,options)
+            result=self.state(); result.update(ok=all(r['ok'] for r in results),results=results); return result
+        if action in ('scan','select_device','repair'):
+            with self.lock:
+                if self.radiator_boost.active: raise ValueError('Stop CPU radiator test first.')
+                if action=='scan': results=self.scan()
+                elif action=='repair': results=self.repair((settings or {}).get('kind'))
+                else:
+                    self.choose((settings or {}).get('role'),(settings or {}).get('name') or None)
+                    results=[dict(ok=True,command='Select device',output='Selection updated; initialize before changing settings.')]
+            result=self.state(); result.update(ok=all(r['ok'] for r in results),results=results); return result
+        if action=='apply' and not self.override:
+            if not isinstance(settings,dict) or settings.get('target') not in self.rgb_targets(): raise ValueError('Select a compatible lighting channel first.')
+            if settings.get('effect') not in rgb_effects(self.selected.get('nzxt-rgb')): raise ValueError('Effect not supported by the selected NZXT controller.')
+        if action=='restore' and not self.override and any(s.get('effect') not in rgb_effects(self.selected.get('nzxt-rgb')) for s in self.profile.values()):
+            raise ValueError('Saved effect not supported by the selected NZXT controller.')
+        result=super().action(action,settings); result.update(self.details()); return result

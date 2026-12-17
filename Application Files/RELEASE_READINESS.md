@@ -1,0 +1,42 @@
+# System Harbour v1.9.0-beta.34 — pre-RC readiness
+
+## Local maintenance
+Stop all active tests, verify factory cooling, and exit the application including its tray. Use Settings → General to back up profiles. Install the new release normally. Upgrades snapshot the previous managed application files in the existing config directory; these are local integrity-checked copies, not signed packages. Keep original release ZIPs. A missing or damaged old installation can cause snapshot preflight to refuse; preserve existing config and reinstall from a known-good archive after manually reviewing the old application directory.
+
+- `system-harbour-maintenance list` — list snapshots.
+- `system-harbour-maintenance rollback SNAPSHOT_NAME --factory-cooling-verified` — restore selected application files; current files are snapshotted first. Existing profiles are not migrated backwards; restore an appropriate backup if needed. The launcher and maintenance utility remain current. Optional dependencies are not rolled back.
+- `system-harbour-maintenance uninstall --factory-cooling-verified` — remove managed application files, launcher, desktop and owned autostart entries. Retains configuration, snapshots, optional dependencies and maintenance utility. Does not remove driver/OS changes or stop root services. Revert those explicitly in the existing recovery tools first. Reinstall from the desired ZIP to recover.
+
+## RC.1 acceptance gate (not passed by automated tests)
+1. Main AM5 and portable AM4 systems: verify install, setup, detection, absent panels, RGB, LCD, notifications, backups and rollback. Use factory cooling for games.
+2. Sleep/resume and idle USB recovery: confirm readings become fresh, absent hardware stays unavailable and no unqualified or login-time experimental cooling starts. Never unplug essential cooling while powered.
+3. Check native desktop and Gaming Mode transitions, tray notifications, reboot behaviour and startup configuration. Gaming Mode integration is not implemented/validated.
+4. Measure whole application process-tree CPU/RAM at idle, startup, minimised and gaming. Demo benchmark is only the Python backend; do not extrapolate.
+5. Validate each device/firmware/driver combination. Keep existing experimental idle-only, supervised, time-limited cooling restrictions. Do not enable unattended cooling based on mock or gaming data alone.
+6. Test keyboard navigation, focus, contrast, scaling, screen readers and native layout; conduct independent security and dependency provenance review.
+7. Select licence, approve privacy notice, publish credits, establish owner-controlled repository and signed release process; no online updater is enabled.
+8. Run full regression suite and record results. RC.1 may be tagged only when owner accepts the remaining physical and distribution gates.
+
+## Historical beta.25 automated evidence
+- 717 unittest cases passed (Python and Node fixture checks).
+- Isolated beta.18 install → beta.25 upgrade → snapshot rollback → uninstall completed successfully.
+- JavaScript syntax and installer shell syntax passed.
+- Demo benchmark: startup 1073.41 ms, 30 live requests median 1.411 ms / p95 2.201 ms, backend CPU 0.8% of one logical CPU and RSS 98.5 MiB. Single run on the build host; not physical SteamOS or end-to-end renderer performance.
+
+## Beta.31 verification
+- 762 automated unittest cases passed; JavaScript syntax and isolated beta.30 → beta.31 upgrade verified. Privileged GPU helper is byte-identical.
+- Startup sequencing, initial profile selection, automatic switching precedence, saved preference autosave and demo HTTP startup covered by regression tests. Native SteamOS startup and physical LEDs remain to be validated; GPU privileges and automatic cooling safeguards unchanged.
+
+## Beta.30 verification
+- 754 automated unittest cases passed; JavaScript syntax passed; isolated beta.29 → beta.30 install upgrade verified. Privileged GPU helper is byte-identical to beta.29.
+- Profile dashboard synchronization and user-originated dropdown autosave regressions added. Simulated accepted-command snapshots distinguish successful versus skipped/failed RGB and LCD commands; real hardware still requires supervised validation. No change to privileged GPU helper or unattended cooling limits.
+
+## Beta.29 verification
+- 747 automated unit tests passed; JavaScript syntax, shell syntax, and the authorisation button-state fixture passed. Isolated beta.28 → beta.29 upgrade verified.
+- The one-time native graphical administrator prompt and actual systemd installation are not tested on the build host (no graphical polkit agent). Validate install, repair, revoke, cancellation, reboot, and physical cooling on SteamOS before RC.1.
+
+## Beta.28 verification
+- 737 automated unittest cases passed; JavaScript and shell syntax passed; systemd-analyze verify accepted the socket and service definitions. Isolated beta.27 install → beta.28 upgrade completed and included the new script. No root service was activated on the build host.
+- Permanent GPU authorisation is optional; root-owned service, restricted UID socket, operation allowlist, unchanged idle-only supervision. Revoke before rollback/uninstall. Native systemd activation, SteamOS persistence and physical GPU cooling remain to be verified. Independent security review is still required before RC.1.
+
+- Beta.26: profile autosave and automatic cooling selection added. Real automatic fan application remains a release blocker pending validated unattended control.
