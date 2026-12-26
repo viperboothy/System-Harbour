@@ -13,6 +13,7 @@ from controller import ROOT
 from managed_rgb import ManagedRGB, PlatformError
 from rgb_install import download_image, ensure_bridge
 import hardware_inventory as inventory
+import ram_access
 
 class ExternalRGB:
     def __init__(self,demo=False):
@@ -37,6 +38,9 @@ class ExternalRGB:
         approved=set(backend.get('approved_detectors',[]))
         def reason(kind,identified):
             if not identified: return 'Hardware model not identified'
+            access=data.get('ram_diagnostics',{}).get('access')
+            if kind=='ram' and access and access['supported'] and not access['accessible']:
+                return access['message']
             exact=[d['name'] for d in data.get('suggestions',[]) if d.get('kind')==kind and d.get('confidence')=='exact']
             if not exact:
                 if kind=='motherboard' and data.get('alternative_backends'): return 'Inventory only — experimental alternative; not verified'
@@ -45,11 +49,18 @@ class ExternalRGB:
             if not backend.get('managed') and not self.devices: return 'Approved detector — RGB backend not running'
             return 'Approved detector — SDK has not exposed a lighting controller; check diagnostics'
         types={str(d.get('type','')).upper() for d in self.devices if not d.get('nzxt')}
-        if not types.intersection({'DRAM','RAM','MEMORY'}):
-            ram=data.get('ram') or []
+        ram=data.get('ram') or []
+        memory_types={'DRAM','RAM','MEMORY'}
+        if not types.intersection(memory_types):
             names={r.get('Manufacturer','')+' '+r.get('Part Number','') for r in ram}
             label=' / '.join(sorted(names)) if names else 'RAM'
             rows.append({'name':label,'kind':'RAM','reason':reason('ram',bool(ram))})
+        elif inventory.matched_ram_detector(ram,approved):
+            ready=sum(1 for d in self.devices if d.get('usable') and not d.get('nzxt')
+                      and str(d.get('type','')).upper() in memory_types)
+            if ready<len(ram):
+                rows.append({'name':'RAM','kind':'RAM','partial':True,
+                             'reason':f'{ready} of {len(ram)} RAM lighting controllers available. Check Settings → Lighting.'})
         if 'MOTHERBOARD' not in types:
             board=data.get('motherboard') or {}
             label=' '.join(v for v in (board.get('board_vendor'),board.get('board_name')) if v) or 'Motherboard'
@@ -113,6 +124,22 @@ class ExternalRGB:
         self.inventory=inventory.collect(catalogue,previous=self.inventory,privileged=privileged,cache_path=self.ram_cache)
         return [dict(ok=True,command='Hardware inventory',output=inventory.summary(self.inventory))]
 
+    def change_ram_access(self, settings):
+        # Permission and detector approval are separate. Cancelling either must
+        # leave the current SDK process and startup preferences alone.
+        if (self.demo or not isinstance(settings,dict) or settings.get('confirmed') is not True
+                or settings.get('operation') not in ('install','remove')):
+            return self.report(False,'RAM access changes require explicit approval on the real host.')
+        self.check_inventory()
+        try:
+            message=ram_access.request(settings['operation'],self.inventory.get('ram',[]))
+            ok=True
+        except (OSError,ValueError,subprocess.SubprocessError) as error:
+            message='RAM access change incomplete. '+str(error)
+            ok=False
+        self.message=message
+        return [dict(ok=ok,command='RAM access',output=message)]+self.check_inventory()
+
     def check_backend_version(self):
         if self.demo or self.version_checked: return []
         binary=self.manager.binary()
@@ -167,11 +194,17 @@ class ExternalRGB:
         self.message=message
 
     def missing_kinds(self, detectors):
-        kinds={d['kind'] for d in (self.inventory or {}).get('suggestions',[])
+        data=self.inventory or {}
+        kinds={d['kind'] for d in data.get('suggestions',[])
                if d.get('confidence')=='exact' and d['name'] in (detectors or [])}
-        types={str(d.get('type','')).upper() for d in self.devices if d.get('usable') and not d.get('nzxt')}
+        types=[str(d.get('type','')).upper() for d in self.devices if d.get('usable') and not d.get('nzxt')]
         kind_types={'gpu':{'GPU'},'motherboard':{'MOTHERBOARD'},'ram':{'DRAM','RAM','MEMORY'}}
-        return sorted(k for k in kinds if not types.intersection(kind_types.get(k,set())))
+        missing={k for k in kinds if not kind_types.get(k,set()).intersection(types)}
+        # This matched kit exposes one controller per module. Other kits can share one.
+        ram=data.get('ram') or []
+        if inventory.matched_ram_detector(ram,detectors or []) and sum(t in kind_types['ram'] for t in types)<len(ram):
+            missing.add('ram')
+        return sorted(missing)
 
     def scan_after_start(self, detectors):
         # A listening TCP socket can precede the end of device enumeration.
@@ -202,6 +235,7 @@ class ExternalRGB:
         if not fallback or (all(r['ok'] for r in result) and not missing): return result
         # Never restart after an unexpected competing NZXT controller.
         if any(d.get('nzxt') for d in self.devices) or any('NZXT' in r.get('output','') and 'detected' in r.get('output','').lower() for r in result): return result
+        partial=next((row['reason'] for row in self.pending_lighting({'approved_detectors':selected}) if row.get('partial')), '')
         self.progress('Additional detector failed; restoring previously approved lighting…')
         failure_log=''
         try:
@@ -222,6 +256,7 @@ class ExternalRGB:
         previous=[dict(r,ok=True,pending=True,command='RGB initial attempt: '+r.get('command','OpenRGB')) for r in result]
         if failure_log: previous.append(dict(ok=True,pending=True,command='Initial OpenRGB server log',output=failure_log))
         note='Recovered working RGB: '+', '.join(fallback)+'. Additional detectors were disabled ('+', '.join(sorted(set(selected)-set(fallback)))+'). RAM/motherboard may remain unavailable. Failed scan will not be retried automatically.'
+        if partial: note='The initial scan found '+partial+' '+note
         self.setup_status='ready'
         self.message=note
         return previous+recovered+[dict(ok=True,pending=True,command='OpenRGB recovery',output=note)]
@@ -317,7 +352,7 @@ class ExternalRGB:
             approved=set(m.approved_detectors())
             enabled={k for k,v in detectors.items() if v is True}
             if not approved and not enabled:
-                return self.pending('RGB setup ready: approve the suggested hardware in Settings → OpenRGB setup. No hardware scan was run.')
+                return self.pending('RGB setup ready: approve the suggested hardware in Settings → Lighting. No hardware scan was run.')
             if not approved or approved!=enabled or any(m.is_nzxt_detector(k) for k in enabled):
                 return self.report(False,'Automatic RGB startup skipped: detector configuration changed. Review and approve it again.')
             if set(m.verified_detectors()) != approved:
@@ -385,12 +420,18 @@ class ExternalRGB:
         return '\n'.join(lines)
 
     def action(self,action,settings):
+        if action=='external_ram_access': return self.change_ram_access(settings)
         if action=='external_startup':
             checked=self.check_inventory() if not self.demo else []
             result=self.startup()
             # Catalogue may have been created during startup; refresh only if it was missing.
             if not self.demo and not (self.inventory or {}).get('suggestions') and any('Detector list ready' in r.get('output','') for r in result):
                 checked=self.check_inventory()
+            access=(self.inventory or {}).get('ram_diagnostics',{}).get('access')
+            if (access and access['supported'] and not access['accessible']
+                    and all(row['ok'] for row in result) and 'ram' in self.missing_kinds([ram_access.DETECTOR])):
+                self.message=access['message']
+                result.append(dict(ok=True,pending=True,command='RAM access',output=self.message))
             return checked+result+self.check_backend_version() if not self.demo else result
         if action=='external_auto_prepare': return self.prepare_automatic(settings.get('approved'))
         if action=='external_inventory': return self.check_inventory()
@@ -403,6 +444,7 @@ class ExternalRGB:
             return self.report(True,self.diagnostics())+checked
         if action=='external_repair_all':
             self.setup_status='pending'
+            self.scan_attempted=False
             checked=[]
             if settings.get('automatic') is True and not self.demo:
                 # Re-read identifiers, never trust the browser to choose arbitrary detectors.
@@ -413,6 +455,13 @@ class ExternalRGB:
                 selected=settings.get('detectors')
                 if not expected or not isinstance(selected,list) or selected!=expected:
                     return self.report(False,'Hardware matches changed or no exact match is available. Prepare automatic setup again. No scan was run.')+checked
+                access=self.inventory.get('ram_diagnostics',{}).get('access')
+                if settings.get('require_ram_access') is True and (
+                        ram_access.DETECTOR not in selected or not access or not access['supported']
+                        or not access['accessible'] or access['rule']=='conflict'):
+                    return self.report(False,'RAM access or the adapter match changed. Check Settings → Lighting. No scan was run.')+checked
+                if ram_access.DETECTOR in selected and access and access['supported'] and not access['accessible']:
+                    return self.report(False,access['message']+' No scan was run.')+checked
             if not self.demo and settings.get('approved') is True and settings.get('read_ram') is True and settings.get('automatic') is not True:
                 checked=self.check_inventory(privileged=True)
             selected=settings.get('detectors')
@@ -425,7 +474,7 @@ class ExternalRGB:
                 missing=self.missing_kinds(selected)
                 if missing:
                     self.manager.invalidate_verification()
-                    result+=self.pending('Some approved controllers exposed no usable device ('+', '.join(missing)+'). Working devices remain available; automatic startup is withheld until all matched categories pass.')
+                    result+=self.pending('Some approved controllers were missing or incomplete ('+', '.join(missing)+'). Working devices remain available; automatic startup is withheld until all matched categories pass.')
             if not self.demo and settings.get('approved') is True and not checked: checked=self.check_inventory()
             return result+checked
         if action in ('external_configure','external_start','external_stop','external_stop_all'):
@@ -505,6 +554,9 @@ class ExternalRGB:
                     for d in self.devices:
                         msg+='\n'+d['name']+' | '+d['type']+' | '+d.get('location','')+' | '+d.get('reason','')+' | LEDs: '+str(d.get('led_count','unknown'))+' | SDK modes: '+(', '.join(m['name']+' ('+m['color_mode']+')' for m in d.get('reported_modes',[])) or 'none')
                     for pending in self.pending_lighting(self.manager.state()):
+                        if pending.get('partial'):
+                            msg+='\n'+pending['reason']
+                            continue
                         msg+='\nNo '+pending['kind']+' lighting controller exposed by SDK: '+pending['name']+' — '+pending['reason']
                 if any(d['nzxt'] for d in self.devices): msg+=' NZXT detected in OpenRGB: disable its NZXT detectors and restart before applying external RGB.'
                 return self.report(True,msg)

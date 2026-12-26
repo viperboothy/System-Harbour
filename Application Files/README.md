@@ -1,3 +1,10 @@
+## v1.9.0-beta.37 — repair missing RAM lighting
+
+- If OpenRGB sees the graphics card but the RAM has disappeared, open **Settings → Lighting → Automatic RGB setup**. Choose **Repair RAM RGB** or use **Set up RGB automatically**. For a supported kit, the app checks the motherboard connection and offers an access repair when needed. Save your work before approving a live scan. The repair leaves saved lighting settings, including **Off**, unchanged.
+- If both modules already work, **Keep RAM access after restart** offers the persistent permission without another live scan. The desktop administrator prompt authorises a udev rule for one motherboard SMBus adapter. Other apps in the active local session can also access all devices on that bus. The rule leaves other adapters and group membership unchanged.
+- Use **Remove RAM access** and restart the computer before rolling back or uninstalling if you want to remove the rule. Native SteamOS permission handling and physical LED response still need testing.
+- The app checks for one usable OpenRGB controller per module on the matched kit. An incomplete scan reports the missing RAM even if GPU lighting works. Two GPU authorisation tests now isolate temporary prompts from the host's installed service. The cooling code is unchanged.
+
 ## v1.9.0-beta.36 — smaller release package
 - The release ZIP omits the standalone backend benchmark and Python regression tests. Upgrading removes the previously installed benchmark after saving the rollback snapshot.
 

@@ -1,6 +1,9 @@
-# System Harbour v1.9.0-beta.36 — pre-RC readiness
+# System Harbour v1.9.0-beta.37 — pre-RC readiness
 
 ## Local maintenance
+
+If you enabled persistent RAM access and want to revoke it, open **Settings → Lighting → Automatic RGB setup → Remove RAM access** before rollback or uninstall. Restart the computer afterwards. The app's rollback and uninstall commands leave the system udev rule in place.
+
 Stop all active tests, verify factory cooling, and exit the application including its tray. Use Settings → General to back up profiles. Install the new release normally. Upgrades snapshot the previous managed application files in the existing config directory; these are local integrity-checked copies, not signed packages. Keep original release ZIPs. A missing or damaged old installation can cause snapshot preflight to refuse; preserve existing config and reinstall from a known-good archive after manually reviewing the old application directory.
 
 - `system-harbour-maintenance list` — list snapshots.

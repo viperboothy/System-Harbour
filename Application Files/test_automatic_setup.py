@@ -52,4 +52,4 @@ class AutomaticSetupTests(unittest.TestCase):
             p=Path(tmp)/'1-1';p.mkdir();(p/'idVendor').write_text('0b05');(p/'idProduct').write_text('19af');(p/'product').write_text('Aura')
             self.assertEqual(h.usb_inventory(Path(tmp)),[{'vendor':'0b05','product':'19af','name':'Aura'}])
     def test_automatic_ui_default_and_manual_tools_collapsed(self):
-        s=Path(__file__).with_name('interface.html').read_text();self.assertIn('Set up RGB automatically',s);self.assertIn('Manual setup (advanced)',s);self.assertIn('automatic:true,start_on_launch:true',s);self.assertIn("openSettings('rgb')",s)
+        s=Path(__file__).with_name('interface.html').read_text();self.assertIn('Set up RGB automatically',s);self.assertIn('Manual setup (advanced)',s);self.assertIn('automatic:true,start_on_launch:startOnLaunch',s);self.assertIn("const startOnLaunch=!repair||$('startupRGB').checked",s);self.assertIn("openSettings('rgb')",s)

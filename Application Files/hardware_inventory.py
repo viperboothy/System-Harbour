@@ -9,6 +9,9 @@ import subprocess
 import sys
 import tempfile
 
+import ram_access
+from ram_access import parse_ram
+
 VENDORS = {'1043':'ASUS','1458':'Gigabyte','1462':'MSI','1849':'ASRock',
            '1da2':'Sapphire','174b':'Sapphire','148c':'PowerColor','1682':'XFX',
            '1002':'AMD','10de':'NVIDIA','3842':'EVGA','19da':'Zotac',
@@ -48,15 +51,6 @@ def pci_inventory(root=Path('/sys/bus/pci/devices')):
         row={'address':dev.name,**ids,'manufacturer':manufacturer,'chip':info.get('Device','PCI display controller'), 'board':info.get('SDevice',''), 'vendor_name':info.get('Vendor','')}
         row['integrated']=integrated_gpu(row)
         rows.append(row)
-    return rows
-
-def parse_ram(text):
-    rows=[]
-    for block in re.split(r'(?m)^Handle\s+',text):
-        if not re.search(r'(?m)^Memory Device\s*$',block): continue
-        fields=dict((k.strip(),v.strip()) for k,v in re.findall(r'(?m)^\s+(Size|Manufacturer|Part Number|Locator|Type):\s*([^\n]+)',block))
-        if not fields.get('Size') or fields['Size'].lower() in ('no module installed','0 mb','0 gb','not installed'): continue
-        rows.append({k:fields.get(k,'Unknown') for k in ('Locator','Size','Manufacturer','Part Number','Type')})
     return rows
 
 def ram_inventory(allow_cached_sudo=False):
@@ -188,15 +182,12 @@ def recommendations(gpus,ram,catalogue,board=None,usb=()):
 
 # User-reported standalone OpenRGB detection of ENE DRAM for this exact kit.
 # Upstream registers the detector as ENE SMBus DRAM. Not a universal DDR5 match.
-RAM_MODELS={'TMXSAL1660830KWK': {'model':'V-Color Manta XSky RGB DDR5', 'controller':'ENE SMBus DRAM'}}
+RAM_MODELS={ram_access.PART: {'model':'V-Color Manta XSky RGB DDR5', 'controller':ram_access.DETECTOR}}
 
 def matched_ram_detector(ram,catalogue):
     # Do not auto-recommend a shared SMBus detector on mixed/unknown memory.
-    if not ram or not all(r.get('Part Number','').strip().upper()=='TMXSAL1660830KWK' and
-                          'v-color' in brands(r.get('Manufacturer','')) and
-                          r.get('Type','').strip().upper()=='DDR5' for r in ram):
-        return None
-    return 'ENE SMBus DRAM' if 'ENE SMBus DRAM' in catalogue else None
+    return ram_access.DETECTOR if ram_access.supported_kit(ram) and ram_access.DETECTOR in catalogue else None
+
 RAM_FIELDS=('Locator','Size','Manufacturer','Part Number','Type')
 
 def motherboard(root=Path('/sys/class/dmi/id')):
@@ -230,14 +221,14 @@ def save_ram_cache(path,rows):
         os.replace(tmp,path)
     finally: Path(tmp).unlink(missing_ok=True)
 
-def ram_diagnostics(ram,catalogue,root=Path('/sys/class/i2c-adapter')):
+def ram_diagnostics(ram,catalogue,root=Path('/sys/class/i2c-dev')):
     known=[RAM_MODELS[r['Part Number'].upper()]['model'] for r in ram if r['Part Number'].upper() in RAM_MODELS]
     ddr5=any(r.get('Type','').upper()=='DDR5' for r in ram)
     # Generic names are research leads, not matched/approved detectors.
     leads=sorted(n for n in catalogue if 'nzxt' not in n.lower() and re.search(r'\b(?:ENE|Aura)\b',n,re.I) and re.search(r'\b(?:DRAM|DDR5|RAM)\b',n,re.I)) if ddr5 else []
     matched=matched_ram_detector(ram,catalogue)
     leads=[n for n in leads if n!=matched]
-    return {'models':sorted(set(known)), 'ddr5':ddr5,'verified_controller':False,'matched_detector':matched,
+    return {'access':ram_access.status(ram),'models':sorted(set(known)), 'ddr5':ddr5,'verified_controller':False,'matched_detector':matched,
             'research_leads':leads,'adapters':[{'name':x.name,'description':read(x/'name')} for x in sorted(root.glob('i2c-*'))],
             'message':('Exact kit match: '+matched+' (user-reported ENE DRAM discovery; live test required). No SMBus probes or writes performed.' if matched else 'DDR5: exact lighting controller unverified. Generic names are research leads only; do not enable them just because the memory is DDR5. No SMBus probes or writes performed.' if ddr5 else 'RAM inventory is not an RGB scan. No SMBus probes or writes performed.')}
 
@@ -275,6 +266,7 @@ def summary(data):
     if d:
         if d['models']: lines.append('Known RAM model: '+', '.join(d['models']))
         lines.append(d['message'])
+        if d.get('access'): lines.append(d['access']['message'])
         if d['research_leads']: lines.append('Unverified generic detector research leads (not approved): '+', '.join(d['research_leads']))
         if d['adapters']: lines.append('I2C adapters (sysfs names only): '+', '.join(x['name']+' '+x['description'] for x in d['adapters']))
     if data.get('usb'): lines.append('USB inventory (sysfs only): '+', '.join(x['vendor']+':'+x['product']+' '+x['name'] for x in data['usb']))

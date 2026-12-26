@@ -14,9 +14,11 @@ class ReusableApprovalTests(unittest.TestCase):
                 with self.assertRaises(ValueError): gpu.request_fan_control(data)
             with self.assertRaises(ValueError): gpu.request_fan_control({'operation':'unlock_admin','confirmed':True,'remember_admin':True},demo=True)
             session.assert_not_called()
-    def test_unlock_only_sends_bounded_operation(self):
+    @patch.object(gpu,'permanent_state',return_value='not_installed')
+    def test_unlock_only_sends_bounded_operation(self, _state):
         with patch.object(gpu.shutil, 'which', return_value='/usr/bin/pkexec'), patch.object(gpu, 'session_request', return_value={'ok':True}) as session:
             gpu.request_fan_control({'operation':'unlock_admin','confirmed':True,'remember_admin':True,'pci':'ignored','points':[1,2]})
+            self.assertEqual(session.call_args.args[0],'/usr/bin/pkexec')
             self.assertEqual(json.loads(session.call_args.args[2]),{'operation':'unlock_admin'})
     def test_status_does_not_authenticate_or_extend(self):
         proc=Mock();proc.poll.return_value=None

@@ -1,14 +1,15 @@
-# System Harbour v1.9.0-beta.36
+# System Harbour v1.9.0-beta.37
 
-This SteamOS prerelease includes the beta.35 update that honours saved LACT service-stop approval during qualified GPU startup.
-
-- The SteamOS ZIP omits the standalone backend benchmark and all 114 regression test scripts. The regression tests remain in the source repository.
-- Upgrading removes the installed benchmark after saving a rollback snapshot.
+This SteamOS beta adds an optional repair for supported V-Color DDR5 lighting when OpenRGB can see the graphics card but cannot access the motherboard bus used by the RAM.
 
 Extract the entire SteamOS ZIP in Desktop Mode. Open **Install System Harbour**, then **Run System Harbour**.
 
-Verified a fresh install, beta.35 upgrade, rollback and uninstall in isolation. The upgrade on the SteamOS desktop opened beta.36 and retained all four saved profiles and existing settings. Two GPU authorisation tests failed in both beta.35 and beta.36 on the test host. Physical cooling behaviour was outside this verification.
+## Restore RAM lighting
 
-SHA-256 for the SteamOS ZIP
+Open **Settings → Lighting → Automatic RGB setup**. Choose **Repair RAM RGB** or **Set up RGB automatically**. Review the access request and save your work before approving a live hardware scan. Check for both modules in the device list. A saved **Off** setting remains **Off**.
 
-`7f17aa2188ecba6f62616a56d7330ec6b0fb3e8934e03742976d992c58a7d372`
+If both modules already work, **Keep RAM access after restart** can save the permission without running another scan.
+
+The desktop administrator prompt authorises a persistent udev rule for one matching motherboard adapter. Other apps in the active local session can read and write to all devices on that bus. To revoke the rule, use **Remove RAM access** and restart the computer. Do this before uninstalling or rolling back if you want to remove the rule.
+
+See the [compatibility matrix](Application%20Files/COMPATIBILITY.md) for the exact hardware match. This beta still needs native SteamOS testing of the repair, restart behaviour and physical LED response.

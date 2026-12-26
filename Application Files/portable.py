@@ -14,7 +14,7 @@ import threading
 from lcd_repair import MODEL as LCD_MODEL
 from controller import Controller, TARGETS, EFFECTS, build_command, inspect_aliases, MATCHES, ROOT, parse_telemetry, integer
 
-EXTERNAL_ACTIONS = frozenset(('external_scan','external_apply','external_setup','external_check','external_configure','external_start','external_stop','external_stop_all','external_repair_all','external_diagnostics','external_startup','external_inventory','external_ram_admin','external_auto_prepare'))
+EXTERNAL_ACTIONS = frozenset(('external_scan','external_apply','external_setup','external_check','external_configure','external_start','external_stop','external_stop_all','external_repair_all','external_diagnostics','external_startup','external_inventory','external_ram_admin','external_ram_access','external_auto_prepare'))
 
 MASTER_EFFECTS = ('fixed','rainbow','breathing','spectrum-cycle')
 MASTER_MODE_NAMES = {
@@ -703,8 +703,12 @@ class PortableController(Controller):
                     options=settings or {}
                     if action=='external_repair_all' and options.get('approved') is True and options.get('unified') is True:
                         # Persist opt-out before starting a new detector test. A freeze must not trigger another scan on reboot.
+                        previously_enabled=self.startup_options['openrgb']
                         self.save_startup({'openrgb':False})
                         results=self.external.action(action,options)
+                        if previously_enabled and not self.demo and not self.external.scan_attempted and not all(r['ok'] for r in results):
+                            # A rejected preflight did not attempt a hardware scan.
+                            self.save_startup({'openrgb':True})
                         if options.get('start_on_launch') is True and all(r['ok'] for r in results) and any(d['usable'] for d in self.external.devices) and (self.demo or self.external.manager.verified_detectors()):
                             self.save_startup({'openrgb':True})
                     else: results=self.external.action(action,options)
