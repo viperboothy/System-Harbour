@@ -79,6 +79,11 @@ def populate_profiles(result):
         try: result=json.loads(result)
         except ValueError: result=None
     profile_snapshot=result if isinstance(result,dict) and isinstance(result.get('names'),list) else None
+    if profile_snapshot:
+        active=profile_snapshot.get('active')
+        screen=profile_snapshot.get('screen')
+        hint=' · '.join(str(v)[:70] for v in ('System Harbour',active,screen) if v)
+        if tray.toolTip()!=hint: tray.setToolTip(hint)
 def refresh_tray_profiles():
     global profile_request
     if profile_request: return

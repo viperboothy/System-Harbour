@@ -33,7 +33,7 @@ class TidyLayoutTests(unittest.TestCase):
     def test_version_labels_match(self):
         from reliability import VERSION
         from cooler_adapters import VERSION as api_version
-        self.assertEqual(VERSION,'1.9.0-beta.38');self.assertIn('System Harbour '+VERSION,HTML);self.assertIn('V'+VERSION,HTML)
+        self.assertEqual(VERSION,'1.9.0-beta.39');self.assertIn('System Harbour '+VERSION,HTML);self.assertIn('V'+VERSION,HTML)
         self.assertEqual(api_version,VERSION)
         self.assertIn("sessionRecording={schema:1,version:'"+VERSION+"'",HTML)
         self.assertTrue(Path(__file__).with_name('README.md').read_text().startswith('## v'+VERSION+' '))

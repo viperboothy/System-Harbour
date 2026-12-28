@@ -471,6 +471,7 @@ class LiveMonitor:
     def __init__(self, controller, interval=1.0):
         self.controller=controller
         self.interval=interval
+        self.sample_count=0
         self.enabled=True
         self.result={'busy':True}
         self.sampled_at=None
@@ -501,6 +502,7 @@ class LiveMonitor:
             start=time.monotonic()
             with self.guard: enabled,generation=self.enabled,self.generation
             if enabled and self.controller.startup_done:
+                self.sample_count+=1
                 try: result=self.controller.live_readings()
                 except (OSError,ValueError,RuntimeError): result={'busy':True}
                 with self.guard:
@@ -563,7 +565,7 @@ class Handler(BaseHTTPRequestHandler):
             rows=[] if demo else gpus()
             driver=({'state':'unknown','managed':False,'overdrive':None,'message':'Demo. Driver settings were not checked.'}
                     if demo else driver_status())
-            self.reply(200, {'gpus':rows, 'capabilities':gpu_features(rows), 'host':HOST.sample(demo), 'backend_usage':BACKEND_USAGE.sample(), 'cooling_conflicts': [] if demo else detected_conflicts(), 'driver_configured':driver['managed'], 'driver_status':driver, 'cpu': None if demo else cpu_temperature()})
+            self.reply(200, {'gpus':rows, 'capabilities':gpu_features(rows), 'host':HOST.sample(demo), 'backend_usage':BACKEND_USAGE.sample(), 'monitor_samples':getattr(getattr(self.server,'monitor',None),'sample_count',None), 'cooling_conflicts': [] if demo else detected_conflicts(), 'driver_configured':driver['managed'], 'driver_status':driver, 'cpu': None if demo else cpu_temperature()})
         elif self.path in ('/api/cooling-tools','/api/cooling-tools/status') and self.authenticated():
             c=self.server.controller
             result={'radiator':c.radiator_boost.state()}
@@ -645,6 +647,9 @@ class Handler(BaseHTTPRequestHandler):
                     elif op=='startup_gpu_disable': result=service.disable()
                     else: result=service.start(data.get('visible') is True)
                 elif op=='inventory': result=inventory(c)
+                elif op=='health_trends':
+                    from reliability import health_trends
+                    result=health_trends(c.config,c.demo,data)
                 elif op=='storage_health':
                     from storage_health import scan
                     device=data.get('authorized_device')
@@ -682,6 +687,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200,request_fan_control(data,self.server.controller.demo)); return
             if self.path == '/api/profiles':
                 if not hasattr(self.server,'profiles'): raise ValueError('Profiles unavailable.')
+                if data.get('operation')=='retry_display':
+                    if set(data)!={'operation','name'}: raise ValueError('Invalid screen retry.')
+                    self.reply(200,{'state':self.server.profiles.retry_display(data['name'])}); return
+                if data=={'operation':'cancel_display'}:
+                    self.reply(200,{'state':self.server.profiles.cancel_display()}); return
                 if data.get('operation')=='dashboard_patch': self.reply(200,{'ok':True,'state':self.server.profiles.patch_dashboard(data.get('name'),data.get('patch'))}); return
                 if hasattr(self.server,'thermal_lighting'): self.server.thermal_lighting.stop('Profile operation; temperature lighting stopped.')
                 if data.get('operation')=='save': self.reply(200,{'ok':True,'state':self.server.profiles.save(data.get('state'),data.get('capture_display'))}); return
@@ -828,7 +838,7 @@ def main():
         controller.external.manager.stop()
         server.server_close()
         # Switch files only after shutdown, before releasing the per-user instance lock.
-        outcome=server.updates.finish(server) if instance is not None and server.updates.pending else None
+        outcome=server.updates.finish(server,verify_launch=True) if instance is not None and server.updates.pending else None
         if instance is not None: instance.close()
     if outcome:
         restart_after_update(outcome,args)

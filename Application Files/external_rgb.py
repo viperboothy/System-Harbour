@@ -29,6 +29,7 @@ class ExternalRGB:
         self.message='Select Install / repair RGB control to check, install and start the backend.'
         self.manager=ManagedRGB()
         self.recovery_used=False
+        self.stopped_by_user=False
         self.connection_status='Not checked'
         self.venv=Path.home()/'.local/share/nzxt-rgb-controller/openrgb-venv'
     def pending_lighting(self,backend=None):
@@ -72,6 +73,7 @@ class ExternalRGB:
         health=self.connection_health()
         return {'capability':lighting_feature(self.devices,self.setup_status,health,self.rgb_scan_complete),'devices':self.devices,'pending_lighting':self.pending_lighting(backend),'message':self.message,'installed':self.demo or (self.venv/'bin/python').is_file(),'inventory':self.inventory,'setup_status':self.setup_status,'automatic_plan':self.automatic_plan() if not self.demo else [],'backend':backend,'backend_version':self.backend_version,'connection_status':health}
     def connection_health(self):
+        if self.stopped_by_user: return self.connection_status
         if self.demo: return 'Demo'
         if self.connection_status=='Connected' and self.manager.process is not None and not self.manager.running():
             return 'Managed server exited; reconnect on next lighting request'
@@ -88,6 +90,7 @@ class ExternalRGB:
 
     def recover_sdk(self,python,req):
         # Never enable detectors, stop another process, or repeatedly restart a failed scan.
+        if self.stopped_by_user: raise ValueError('Automatic recovery disabled after a manual stop.')
         m=self.manager
         if m.listening():
             result=self.sdk_request(python,req)
@@ -335,6 +338,7 @@ class ExternalRGB:
 
     def startup(self):
         """Start only a previously approved, unchanged private configuration. No installs."""
+        if self.stopped_by_user: return self.pending('Automatic RGB startup skipped after a manual stop.')
         if self.demo: return self.action('external_scan',{})
         m=self.manager
         try:
@@ -422,6 +426,7 @@ class ExternalRGB:
     def action(self,action,settings):
         if action=='external_ram_access': return self.change_ram_access(settings)
         if action=='external_startup':
+            if self.stopped_by_user: return self.startup()
             checked=self.check_inventory() if not self.demo else []
             result=self.startup()
             # Catalogue may have been created during startup; refresh only if it was missing.
@@ -477,22 +482,33 @@ class ExternalRGB:
                     result+=self.pending('Some approved controllers were missing or incomplete ('+', '.join(missing)+'). Working devices remain available; automatic startup is withheld until all matched categories pass.')
             if not self.demo and settings.get('approved') is True and not checked: checked=self.check_inventory()
             return result+checked
-        if action in ('external_configure','external_start','external_stop','external_stop_all'):
+        if action in ('external_stop','external_stop_all'):
+            if action=='external_stop_all' and settings.get('approved') is not True:
+                return self.report(False,'Closing other OpenRGB instances requires approval.')
+            # Block queued startup and lighting requests for this session, even
+            # if closing a process fails. Only a successful scan reconnects.
+            self.stopped_by_user=True
+            self.devices=[]
+            self.rgb_scan_complete=False
+            try:
+                if self.demo: message='Demo: backend stop simulated.'
+                elif action=='external_stop_all': message=self.manager.stop_all()
+                else: message=self.manager.stop()
+            except (OSError,ValueError,subprocess.TimeoutExpired) as e:
+                self.connection_status='OpenRGB stop unconfirmed'
+                return self.report(False,str(e))
+            self.connection_status='Stopped by user'
+            self.setup_status='pending'
+            return self.report(True,message)
+        if action in ('external_configure','external_start'):
             if self.demo:
+                if action=='external_start': return self.action('external_scan',{})
                 return self.report(True,'Demo: backend action simulated.')
             try:
-                if action=='external_stop_all':
-                    if settings.get('approved') is not True: return self.report(False,'Closing other OpenRGB instances requires approval.')
-                    self.devices=[]
-                    return self.report(True,self.manager.stop_all())
-                if action in ('external_configure','external_start') and settings.get('auto_close') is True:
+                if settings.get('auto_close') is True:
                     self.devices=[]
                     self.manager.stop_all()
                 if action=='external_configure': return self.report(True,self.manager.configure())
-                if action=='external_stop':
-                    self.devices=[]
-                    self.connection_status='Stopped by user'
-                    return self.report(True,self.manager.stop())
                 if not (self.venv/'bin/python').is_file(): return self.report(False,'SDK bridge missing. Install / repair RGB backend first.')
                 self.devices=[]
                 message=self.manager.start(settings.get('approved'))
@@ -522,14 +538,17 @@ class ExternalRGB:
             return self.report(True,'Installer opened. Confirm in Konsole. When it finishes, configure detectors, then start the backend.')
         if action=='external_scan': self.devices=[]
         if action=='external_apply':
+            if self.stopped_by_user: return self.report(False,'Lighting paused after a manual stop. Start or scan OpenRGB to reconnect.')
             row=next((d for d in self.devices if d['key']==settings.get('key') and d['usable']),None)
             if not row or not any(m['name']==settings.get('mode') for m in row['modes']): return self.report(False,'Select a detected device and mode first.')
             if not re.fullmatch(r'[0-9a-fA-F]{6}',str(settings.get('color',''))): return self.report(False,'Invalid colour.')
             if any(d['nzxt'] for d in self.devices): return self.report(False,'Disable NZXT detectors in OpenRGB before using this panel.')
         if self.demo:
             if action=='external_scan':
+                self.stopped_by_user=False
+                self.rgb_scan_complete=True
+                self.connection_status='Demo'
                 self.devices=[{'key':n,'name':name,'type':typ,'location':'Simulated','nzxt':False,'usable':True,'reason':'Demo','modes':[{'name':'Static','color':True},{'name':'Off','color':False}]} for n,name,typ in [('ram1','Demo RGB RAM 1','DRAM'),('ram2','Demo RGB RAM 2','DRAM'),('gpu','Demo GPU','GPU')]]
-            if action=='external_scan':
                 for d in self.devices[:2]: d['modes'] += [{'name':'Rainbow','color':False},{'name':'Breathing','color':True}]
                 self.devices[-1]['modes'] += [{'name':n,'color':False} for n in ('Rainbow Wave','Runway','Spectrum Cycle')]
             return self.report(True,'Demo: '+('three devices found.' if action=='external_scan' else 'lighting simulated.'))
@@ -550,6 +569,7 @@ class ExternalRGB:
                 self.devices=result['devices']
                 msg=recovery+result['message']
                 if action=='external_scan':
+                    self.stopped_by_user=False
                     self.rgb_scan_complete=True
                     for d in self.devices:
                         msg+='\n'+d['name']+' | '+d['type']+' | '+d.get('location','')+' | '+d.get('reason','')+' | LEDs: '+str(d.get('led_count','unknown'))+' | SDK modes: '+(', '.join(m['name']+' ('+m['color_mode']+')' for m in d.get('reported_modes',[])) or 'none')

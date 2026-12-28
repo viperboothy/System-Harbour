@@ -1,4 +1,4 @@
-"""Manual update checks for the public System Harbour SteamOS release channel."""
+"""Public System Harbour SteamOS releases. No credentials, automatic downloads or installs."""
 import hashlib
 import http.client
 import json
@@ -78,8 +78,10 @@ def _valid_size(size):
     return type(size) is int and 0 < size <= MAX_ZIP_BYTES
 
 
-def check_release(current: str) -> dict:
-    """Return the newest published build, including betas, without fetching any ZIP."""
+def check_release(current: str, channel: str = 'beta') -> dict:
+    """The beta channel includes stable builds. Stable excludes pre-release tags and flags."""
+    if channel not in ('stable', 'beta'):
+        raise ValueError('Select the stable or beta update channel.')
     if not _version_key(current):
         raise ValueError('Unrecognised installed version. Check the installation.')
     try:
@@ -91,12 +93,16 @@ def check_release(current: str) -> dict:
     newer = []
     for entry in entries:
         tag = entry.get('tag_name')
+        if channel == 'stable' and (entry.get('prerelease') is not False or
+                                    not isinstance(tag, str) or '-' in tag):
+            continue
         if (entry.get('draft') is False and isinstance(tag, str) and
                 tag.startswith('v') and is_newer(tag[1:], current)):
             newer.append(entry)
     if not newer:
+        qualifier = 'stable ' if channel == 'stable' else ''
         return dict(available=False, version='', tag='', notes='', sha256='', size=0,
-                    message='No newer System Harbour release is available on GitHub.')
+                    message=f'No newer {qualifier}System Harbour release is available on GitHub.')
 
     latest = max(newer, key=lambda row: _version_key(row['tag_name'][1:]))
     tag = latest['tag_name']

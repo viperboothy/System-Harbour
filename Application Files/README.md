@@ -1,3 +1,11 @@
+## v1.9.0-beta.39 — Kraken screen switching and update recovery
+
+- For a dark desktop and a lit screen in games, enable **Settings → Profiles → Follow profile brightness**. Keep automatic profile switching on. A saved 0% turns off the backlight. Leave **Follow saved screen mode** off if only brightness should change.
+- Both options start off. Screen commands check the saved Kraken and retry transient failures twice. The dashboard reports command acceptance. Check the physical screen to confirm the result. Retry the screen alone in Profiles.
+- The profile editor separates lighting, brightness, screen mode and cooling. Automatic screen switching never uploads pictures or changes cooling. A previously verified GIF can be reused on supported hardware. New graphics require manual application.
+- Open **Quick view** for readings and profile selection. **System health** compares workloads and offers a read-only one-minute check. Optional local trend history can be cleared and disabled.
+- **Settings → Updates** adds optional startup checks, stable or beta selection, a visible SHA-256 checksum and recovery from compatible local snapshots. Installation still needs confirmation. Keep a working ZIP for recovery.
+
 ## v1.9.0-beta.38 — hardware recommendations and in-app updates
 
 - Use **Settings → Updates** to check public GitHub releases, read the notes and download a newer SteamOS build. The app checks the GitHub SHA-256 digest, ZIP contents, Python syntax and version before offering **Install and restart**. The previous installation is saved for rollback. Your profiles and preferences stay in place.

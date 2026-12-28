@@ -1,2 +1,17 @@
-# Development preview privacy notice
-System Harbour runs a loopback HTTP server and stores configuration, profiles, hardware readings, gaming recordings and backup files locally. There is no automatic report upload. Opening Settings → Updates reads local release notes. Choosing Check for updates contacts the public GitHub Releases API for viperboothy/System-Harbour. Download and verify contacts GitHub and its release asset servers for the selected ZIP. These requests expose the network address and updater user agent. They send no profiles, credentials, hardware readings or diagnostic reports. The downloaded ZIP stays in memory for this session. Validation uses a temporary folder that is removed after the check. Installation creates a local rollback snapshot. The optional dependency installer can download third-party software when authorised. Third-party applications may have separate policies. Diagnostic export is deliberately limited, but review its contents before sharing. Local snapshots can contain code from previous installed versions; profiles are separate. The uninstall operation preserves configuration, backups, snapshots, optional dependencies and any OS permission changes; review them before manual deletion. No public privacy policy is claimed until the owner approves publication terms and reviews all dependencies.
+# System Harbour beta privacy notice
+
+The app uses a local loopback server. Configuration, saved graphics, game and application assignments, hardware readings, optional recordings, backups and rollback snapshots remain on your computer. There is no automatic report upload.
+
+## Profiles and monitoring
+
+The last 30 profile events stay in memory for the session. The copied profile report uses numbered profiles and includes local times, triggers, RGB and screen results and retry counts. It omits profile names, file paths, device identifiers and graphics. Review any report before sharing it.
+
+Temperature and fan history is off by default. Choosing 7, 30 or 90 days stores daily averages in health-trends.json, grouped by workload and a hashed hardware identifier. Days use UTC. History excludes game titles, profile names and raw identifiers. **Clear and turn off** deletes this history for all devices. Storage health history and saved session reports have separate controls. Backups may include game assignments and images. Keep them private.
+
+## Updates
+
+Opening **Settings → Updates** reads local release notes. **Check for updates** requests the public GitHub release list for viperboothy/System-Harbour. If you enable startup checks, the app also makes this request on launch. **Download and verify** contacts GitHub and its asset servers for the selected ZIP. Requests expose the network address and updater user agent. They send no profiles, credentials, sensor readings or diagnostics.
+
+The app holds the ZIP in memory and uses temporary files for validation. Installation saves a local rollback snapshot. Restoring a snapshot replaces application files and retains the current profiles. The optional dependency installer can download third-party software when authorised. Third-party applications have separate policies.
+
+Uninstalling retains local configuration, backups, snapshots, optional dependencies and any system permission changes. Review these separately before deleting them.

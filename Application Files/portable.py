@@ -92,6 +92,11 @@ class PortableController(Controller):
         self.gif_receipt=self.config/'gif-receipt.json'
         self.lcd_saved_path=self.config/('demo-lcd-display.json' if self.demo else 'lcd-display.json')
         self.lcd_saved_status=''
+        # Transient LCD state. Neither a poll nor an automated switch changes the saved manual image.
+        self.lcd_edit_id=0
+        self.lcd_reconnect_id=0
+        self._lcd_last_record=None
+        self._lcd_online=None
         self.pending_actions=0
         self.pending_lock=threading.Lock()
         self.external_lock=threading.Lock()
@@ -265,7 +270,11 @@ class PortableController(Controller):
                         build_command(s)
                         if s.get('effect') in rgb_effects(name): self.profile[t]=s
             except (OSError,ValueError,AttributeError): pass
-        elif role=='nzxt-kraken': self.kraken_initialized=False; self.cooling=None; self.telemetry={}; self.lcd_repair_enabled=False
+        elif role=='nzxt-kraken':
+            self.kraken_initialized=False; self.cooling=None; self.telemetry={}; self.lcd_repair_enabled=False
+            self.lcd_edit_id+=1
+            self._lcd_last_record=None
+            self._lcd_online=None
         else: self.hub_fan_initialized=False
 
     def rgb_targets(self):
@@ -364,6 +373,7 @@ class PortableController(Controller):
             mime='image/gif' if mode=='gif' else 'image/png' if data.startswith(b'\x89PNG\r\n\x1a\n') else 'image/jpeg'
             record={'device':device,'mime':mime,'settings':{'mode':mode,'image':image,'image_rotation':settings.get('image_rotation',0),'optimise_gif':settings.get('optimise_gif',False),'simple_gif':settings.get('simple_gif',False)}}
         ManagedRGB.atomic_json(self.lcd_saved_path,self.validate_saved_lcd(record))
+        self._lcd_last_record=record
         self.lcd_saved_status='Saved display command accepted; verify physical LCD.'
 
     def restore_saved_lcd(self,reports):
@@ -388,12 +398,85 @@ class PortableController(Controller):
             self.lcd_saved_status='Saved display could not be restored; reapply or check Diagnostics.'
             reports.append(dict(ok=False,command='Restore saved LCD display',output=str(e)))
 
+    def profile_screen(self,display,changes,expected_edit,resumed=False):
+        """Apply only approved saved screen settings. Never initialise, upload or persist an image here.
+
+        The normal user command path already takes self.lock. Run the same validated LCD
+        operation under that lock without re-entering action() or saving a manual graphic.
+        """
+        def all_results(state,message):
+            return {key:(state,message) for key in changes}
+
+        if not self.lock.acquire(timeout=0.75):
+            return all_results('busy','Kraken is busy.')
+        try:
+            if expected_edit!=self.lcd_edit_id:
+                return all_results('skipped','Kraken selection or display changed.')
+            if self.selected.get('nzxt-kraken')!=display['device']:
+                return all_results('skipped','Saved Kraken does not match the selected device.')
+            if not self.kraken_initialized or self.radiator_boost.active:
+                return all_results('busy','Kraken is not ready or a radiator test is running.')
+            if resumed:
+                self._lcd_last_record=None
+            results={}
+            if 'mode' in changes:
+                results['mode']=self._profile_mode(display)
+            if 'brightness' in changes:
+                results['brightness']=self._profile_lcd_command({'mode':'brightness','value':display['brightness']})
+            return results
+        finally:
+            self.lock.release()
+
+    def _profile_mode(self,display):
+        record=display['record']
+        if not record or record['device']!=display['device']:
+            return 'skipped','No display mode saved for this Kraken.'
+        settings=record['settings']
+        mode=settings['mode']
+        if mode!='gif' and self._lcd_last_record==record:
+            return 'accepted','Last accepted screen mode already matches.'
+        if mode=='static':
+            return 'skipped','Apply the saved picture manually. Automatic uploads are disabled.'
+        if display['device']==LCD_MODEL and not self.lcd_repair_enabled:
+            return 'skipped','Review LCD repair approval before switching display modes.'
+        if mode=='gif' and (display['device']!=LCD_MODEL or self.override or self.sudo_fallback):
+            return 'skipped','Verified GIF reuse unavailable. Apply the animation manually.'
+        if mode not in ('gif','liquid'):
+            return 'skipped','Saved display mode cannot be recalled.'
+        self.lcd_restore_only=True
+        try:
+            outcome=self._profile_lcd_command(settings)
+            self._lcd_last_record=record if outcome[0]=='accepted' else None
+            return outcome
+        finally:
+            self.lcd_restore_only=False
+
+    def _profile_lcd_command(self,settings):
+        results=[]
+        try:
+            self._kraken_action_impl('lcd',settings,results)
+        except (OSError,RuntimeError,ValueError,subprocess.SubprocessError):
+            return 'failed','Kraken screen command failed.'
+        if not results or not all(r.get('ok') for r in results):
+            return 'failed','Kraken screen command failed.'
+        if settings['mode']=='gif' and 'GIF reused existing slot ' not in results[-1].get('output',''):
+            return 'skipped','GIF slot could not be verified. Apply the animation manually.'
+        return 'accepted',''
+
     def kraken_action(self,action,settings,results):
         start=len(results)
+        if action=='kraken_init':
+            self._lcd_last_record=None
+        if action=='lcd':
+            self.lcd_edit_id+=1
+            if isinstance(settings,dict) and settings.get('mode') in ('liquid','static','gif'):
+                self._lcd_last_record=None
         if action=='lcd' and isinstance(settings,dict) and settings.get('mode')=='static' and not self.demo:
             self.gif_receipt.unlink(missing_ok=True)
         self._kraken_action_impl(action,settings,results)
         if action=='lcd' and isinstance(settings,dict) and settings.get('mode') in ('liquid','static','gif') and len(results)>start and all(r['ok'] for r in results[start:]):
+            if any('GIF reuse unavailable; no upload attempted.' in r.get('output','') for r in results[start:]):
+                return
             try: self.remember_applied_lcd(settings)
             except (OSError,ValueError) as e: results.append(dict(ok=False,command='Save LCD display',output='Display command accepted but settings could not be saved: '+str(e)))
 
@@ -492,6 +575,12 @@ class PortableController(Controller):
                     r = self.run(['status'], role)
                 raw = r['output']
                 values = parse_telemetry(raw) if r['ok'] and role == 'nzxt-kraken' else {}
+                if role=='nzxt-kraken':
+                    # Record a recovery edge for the profile worker. Polling itself never writes hardware.
+                    if self._lcd_online is False and r['ok'] and values:
+                        self.lcd_reconnect_id+=1
+                        self._lcd_last_record=None
+                    self._lcd_online=bool(r['ok'] and values)
                 if values and role == 'nzxt-kraken':
                     for key, duty in re.findall(r'(?i)\b(Pump|Fan)\s+duty\s*:?\s*(\d+)\s*%', raw):
                         if 0 <= int(duty) <= 100: values[key.lower()+'_duty'] = int(duty)
@@ -677,6 +766,7 @@ class PortableController(Controller):
             result=self.state(); result.update(ok=all(r['ok'] for r in results),results=results); return result
         if action in ('lcd_repair_enable','lcd_repair_disable'):
             with self.lock:
+                self.lcd_edit_id+=1
                 results=self.lcd_repair_action(action,settings or {})
                 if all(r['ok'] for r in results):
                     remember=action=='lcd_repair_enable' and (settings or {}).get('remember') is True

@@ -3,6 +3,7 @@ import ast
 import hashlib
 import hmac
 import io
+import json
 from pathlib import Path
 import re
 import stat
@@ -25,18 +26,50 @@ IGNORED = {
 }
 
 
-def _check_version(files, version):
+def _check_version(files, version=None):
     for name in ('cooler_adapters.py', 'reliability.py'):
         tree = ast.parse(files[name].decode('utf-8'), filename=name)
         values = [node.value.value for node in tree.body
                   if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)
                   and any(isinstance(t, ast.Name) and t.id == 'VERSION' for t in node.targets)]
-        if values != [version]:
+        if version is None and len(values) == 1 and type(values[0]) is str:
+            version = values[0]
+        if not version or values != [version]:
             raise ValueError('The package version does not match the GitHub release.')
     header = re.findall(r'<div class="eyebrow">LINUX HARDWARE MANAGEMENT · V([^<]+)</div>',
                         files['interface.html'].decode('utf-8'))
     if header != [version]:
         raise ValueError('The interface version does not match the GitHub release.')
+    return version
+
+
+def read_snapshot(config, name, *, compile_sources=False):
+    """Read the exact files to be restored once. Pin their identities from selection to restart."""
+    root = config / 'app-rollbacks'
+    if root.is_symlink() or not isinstance(name, str) or not maintenance.SNAPSHOT_NAME.fullmatch(name):
+        raise ValueError('Choose a listed application snapshot.')
+    path = root / name
+    manifest = maintenance.read_manifest(path)
+    # Read older metadata for the chooser, but never stage a partial installation.
+    if compile_sources and set(manifest) != set(maintenance.FILES + maintenance.EXTRAS):
+        raise ValueError('The snapshot uses another installer layout.')
+    total, files = 0, {}
+    for filename, digest in manifest.items():
+        src = path / filename
+        if not maintenance.regular(src):
+            raise ValueError('Missing snapshot file.')
+        size = src.stat().st_size
+        total += size
+        if not 0 < size <= MAX_FILE or total > MAX_CONTENT:
+            raise ValueError('Invalid file size in the snapshot.')
+        data = src.read_bytes()
+        if len(data) != size or not hmac.compare_digest(hashlib.sha256(data).hexdigest(), digest):
+            raise ValueError('Snapshot integrity check failed.')
+        if compile_sources and filename.endswith('.py'):
+            compile(data.decode('utf-8'), filename, 'exec', dont_inherit=True)
+        files[filename] = data
+    identifier = hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
+    return _check_version(files), identifier, files
 
 
 def _read_release(archive, version):

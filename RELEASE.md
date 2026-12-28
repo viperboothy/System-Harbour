@@ -1,4 +1,16 @@
-# System Harbour v1.9.0-beta.38
+# System Harbour v1.9.0-beta.39
+
+## Make the Kraken screen follow your profiles
+
+1. Under **Settings → Profiles**, select a desktop profile, assign games and enable automatic switching.
+2. Tick **Follow profile brightness**. A saved 0% switches the backlight off. Use **Follow saved screen mode** only if you also want to recall a compatible screen. Both options default to off.
+3. Launch a game, wait for two matching detection checks and inspect the screen. Close the game and check the desktop brightness. If necessary, use **Retry screen only**. The app can report command acceptance but cannot read back the physical picture.
+
+New images and GIFs still need manual application. Automatic display recall can use coolant or a verified reusable GIF slot where supported. Automatic profile changes leave fan control alone. A stop in OpenRGB also suppresses automatic reconnection for the session until you start or scan again.
+
+## Review system health
+
+Try **Quick view** in Profiles for a compact view of local readings. System health adds a read-only one-minute check and optional local history for workload comparisons. No new fan control is enabled.
 
 Check **Overview** on the dashboard for the most urgent issues. Open **System health** for recommendations based on your cooling readings, GPU status, RAM lighting and drive health. Reading a recommendation does not change settings or start a test.
 
@@ -6,9 +18,11 @@ Extract the entire SteamOS ZIP in Desktop Mode. Open **Install System Harbour**,
 
 ## Updating from the app
 
-Install beta.38 once using the ZIP. For later published builds, open **Settings → Updates → Check for updates**. Review the release notes and choose **Download and verify**. Stop all tests, verify factory cooling and close any GPU administrator session. Save your work, confirm and choose **Install and restart**.
+From beta.38 or later, open **Settings → Updates → Check for updates**. Review the release notes and choose **Download and verify**. Stop all tests, verify factory cooling and close any GPU administrator session. Save your work, confirm and choose **Install and restart**.
 
 The app checks GitHub’s SHA-256 digest and the package contents. It saves a rollback copy and keeps your profiles. Only published SteamOS releases, including betas, are offered. A GitHub push alone does not trigger an update.
+
+From beta.39 you can choose **Stable and beta** or **Stable only** and optionally check on startup. For compatible earlier snapshots, open **Settings → Updates → Restore a previous version**. Revoke permanent GPU authorisation before rollback. Back up profiles separately and retain a working ZIP. Older versions may ignore new options.
 
 ## If GPU fan control is unavailable
 

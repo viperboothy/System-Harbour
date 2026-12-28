@@ -1,3 +1,29 @@
+## v1.9.0-beta.39 — release checklist
+
+This beta separates command acceptance from physical verification. Automated checks used fixtures, temporary installations and a demo controller. Use supervised testing on each target machine before relying on physical behaviour.
+
+| Items | Work checked in this build | Still to verify |
+|---|---|---|
+| 01–04 | Opt-in brightness follows each saved display, including zero. A 12-switch replay requested 100% six times and 0% six times. With the option off there were no automatic LCD commands. Missing and mismatched devices were skipped. | Check the illuminated screen on the target Kraken. |
+| 05–09 | Two bounded retries, two-sample detection, rapid target changes, independent RGB failures, accepted-command status, dashboard draft protection and tray hints. | Observe a busy device, screen preview and native tray together. |
+| 10–12 | Separate brightness and mode controls, saved coolant and verified GIF reuse, no automatic uploads, resume simulation, editor previews and independent inclusion settings. | Test a verified graphic, device reconnect and sleep on SteamOS. |
+| 13–16 | Driver restart guidance, watchdog and recovery fixtures, missing readings, priority warnings and manual OpenRGB stop. Simulated reconnect preserved Off and rejected incomplete RAM verification. | Check both DIMMs after a cold boot and resume. Keep GPU tests supervised and idle only. |
+| 17 | Thirty session events and a copyable report with numbered profiles and fixed result labels. | Verify clipboard behaviour in the native desktop window. |
+| 18–19 | Legacy updater, offline and incomplete release handling, archive checks, compatible snapshot chooser and failed demo startup recovery. | Retain a manual installer for power loss or a native launch failure. |
+| 20–21 | Keyboard, narrow viewport, status and performance counters. A six-second demo sample per phase recorded six monitor attempts at idle, without UI polling and through repeated switches. | Measure physical USB activity, full desktop resource use, minimised behaviour and real gameplay. |
+| 22–24 | 901 automated tests passed. Temporary clean install, beta.38 upgrade, profile and graphic retention, backup, restore, rollback and uninstall checked. | Native AM5 and AM4 runs remain open. |
+| 25–26 | GitHub digest, unique package, fixed paths, syntax and version checks. Updated privacy, credits, compatibility and changelog. | Independent publisher signing, project licence and stable release review. |
+| 27–28 | Quick view uses existing readings. Keyboard selection opens the dashboard for review. The one-minute idle check can be cancelled and leaves fans unchanged. | Native controller navigation, Gaming Mode transitions and active fan calibration are unverified. No new fan writes enabled. |
+| 29–32 | Workload comparisons, optional local 7/30/90-day history, separate storage history, read-only RPM and duty reporting, update channels and opt-in checks. | Compare long-term readings and newly recognised sensors on real hardware. |
+
+### Native acceptance run
+
+1. Back up settings and keep a working installer. Check normal cooling, devices and both RAM modules before enabling automation.
+2. Configure desktop and game profiles with different display brightness. Enable **Follow profile brightness** alone. Launch and close two games three times each. Wait for two detection samples at every change. Compare **Recent profile switches** with the screen. Verify that cooling and saved graphics stay unchanged.
+3. Repeat a fast game restart, overlap, sleep and resume. Check a manual display edit, screen-only retry and an intentional OpenRGB stop. Check the tray and Quick view using the target display scale.
+4. Check the app in Desktop Mode and Gaming Mode where available. Record unavailable combinations separately. Keep experimental GPU tests at idle, close competing controllers and check factory cooling after any stop.
+5. With the app idle, test update discovery, confirmation and restart. Check saved profiles and permissions. Revoke permanent GPU authorisation before a supervised rollback. Keep the previous ZIP until native launch succeeds.
+
 ## v1.9.0-beta.38 — in-app updates and contextual recommendations
 
 Use an isolated installation to test **Settings → Updates** with a newer release fixture, no update, an offline connection, an altered ZIP and an older build. Confirm checking and downloading leave the running installation alone. Exercise active cooling and overlapping operations using fixtures. Confirm they prevent installation. Check the restart, saved rollback snapshot, retained profiles and disabled automatic GPU start after updating. Verify the SteamOS desktop window and tray separately.

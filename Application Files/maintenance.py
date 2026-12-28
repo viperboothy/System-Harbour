@@ -8,6 +8,7 @@ FILES = tuple('desktop_preferences.py driver_setup.py game_profiles.py gpu_cooli
 EXTRAS = ('maintenance.py','app_updates.py','github_releases.py','update_package.py','ram_access.py','RELEASE_READINESS.md','COMPATIBILITY.md','PRIVACY.md','BUG_REPORT.md','THIRD_PARTY.md','permanent-gpu-auth.sh')
 LEGACY_BENCHMARK = 'benchmark_demo.py'
 OPTIONAL_SNAPSHOT_FILES = EXTRAS + (LEGACY_BENCHMARK,)
+SNAPSHOT_NAME = re.compile(r'snapshot-[0-9]{8}-[0-9]{6}-[0-9]{1,20}')
 
 
 def paths():
@@ -30,10 +31,18 @@ def digest(p):
     return hashlib.sha256(p.read_bytes()).hexdigest()
 
 
-def validate(p):
-    if not regular(p/'manifest.json'): raise ValueError('Snapshot manifest missing.')
+def read_manifest(p):
+    if p.is_symlink() or not regular(p/'manifest.json') or (p/'manifest.json').stat().st_size>65536:
+        raise ValueError('Snapshot manifest unavailable.')
     manifest=json.loads((p/'manifest.json').read_text())
     if not isinstance(manifest,dict) or not set(FILES)<=set(manifest) or not set(manifest)<=set(FILES+OPTIONAL_SNAPSHOT_FILES): raise ValueError('Invalid snapshot manifest.')
+    if not all(type(value) is str and re.fullmatch('[0-9a-f]{64}',value) for value in manifest.values()):
+        raise ValueError('Invalid snapshot checksum.')
+    return manifest
+
+
+def validate(p):
+    manifest=read_manifest(p)
     for name,expected in manifest.items():
         f=p/name
         if digest(f)!=expected: raise ValueError('Snapshot integrity failure: '+name)
@@ -69,7 +78,7 @@ def atomic_copy(src,dst):
 
 
 def rollback(dest,config,name):
-    if not re.fullmatch(r'snapshot-[0-9]{8}-[0-9]{6}-[0-9]+',name): raise ValueError('Choose a listed snapshot name.')
+    if not SNAPSHOT_NAME.fullmatch(name): raise ValueError('Choose a listed snapshot name.')
     source=folder(config/'app-rollbacks')/name
     if source.is_symlink(): raise ValueError('Invalid snapshot.')
     manifest=validate(source)
@@ -95,9 +104,13 @@ def rollback(dest,config,name):
     return previous
 
 
-def require_idle():
+def require_revoked_gpu():
     if Path('/var/lib/system-harbour-gpu/gpu_cooling.py').exists() or Path('/etc/systemd/system/system-harbour-gpu.socket').exists():
         raise ValueError('Revoke permanent GPU authorisation before rollback or uninstall.')
+
+
+def require_idle():
+    require_revoked_gpu()
     if not Path('/run/systemd/system').is_dir(): return
     result=subprocess.run(['/usr/bin/systemctl','show','nzxt-gpu-cooling-session.service','--property=ActiveState','--value'],capture_output=True,text=True,timeout=8)
     if result.stdout.strip() not in ('inactive','failed'): raise ValueError('Background GPU service active or unverified. Stop it and verify factory cooling first.')

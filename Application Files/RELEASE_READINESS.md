@@ -1,10 +1,22 @@
-# System Harbour v1.9.0-beta.38 — pre-RC readiness
+# System Harbour v1.9.0-beta.39 — pre-RC readiness
+
+## Beta.39 verification
+
+901 automated tests passed, including simulated game and desktop switches, retries, device changes, profile exclusions, backup import, stale readings, recovery, update filtering and rollback. Isolated browser checks covered keyboard selection, opt-in persistence, workload history deletion, update confirmation and snapshot selection. The beta.38 updater accepted the new package layout in an isolated install. See [the checklist](BETA_TESTING.md) for remaining native tests.
 
 ## GitHub updates
 
-Choose **Settings → Updates → Check for updates**. Read the release notes, then choose **Download and verify**. After stopping tests, closing the GPU administrator session and verifying factory cooling, confirm and select **Install and restart**. The updater checks published SteamOS packages, including beta releases. It ignores repository commits, draft releases and older versions. The first installation of beta.38 still needs the ZIP installer. No separate GitHub account or administrator prompt is needed for the application update itself.
+Choose **Settings → Updates → Check for updates**. Read the release notes, then choose **Download and verify**. After stopping tests, closing the GPU administrator session and verifying factory cooling, confirm and select **Install and restart**. The updater checks published SteamOS packages, including beta releases. It ignores repository commits, draft releases and older versions. Use the ZIP installer on versions before beta.38. Startup checks are optional from beta.39. The stable channel excludes prereleases. No separate GitHub account or administrator prompt is needed for the application update itself.
 
 The current installer checks a fixed set of application files and the version in three locations. A release with a changed file layout requires a manual installation. When GitHub is offline, keep the current version and check again later. A file replacement error triggers an attempt to restore the previous files. For an interrupted installation or a failure to launch, retain a known-good ZIP for recovery. The updater leaves dependencies and privileged helpers alone. Review Authorisation if an updated GPU helper is required.
+
+## Recovery from beta.39
+
+Choose **Settings → Updates → Restore a previous version → Find local snapshots**. Check the date, version and warning. Revoking permanent GPU authorisation is required for rollback. A compatible snapshot from beta.38 onwards can restore application files. Back up settings separately. Use a known-good installer if the app will not open.
+
+An install or rollback initiated by beta.39 checks the replaced files by starting the demo backend in a temporary home. A failed check triggers an attempt to restore the previous files. The check cannot establish native window, USB or power-loss recovery. Beta.38 uses its existing installation code when upgrading to beta.39.
+
+The displayed SHA-256 checksum comes from GitHub. No signing keys ship with the app. Independent publisher signatures, key custody and key rotation remain open for a stable release.
 
 ## Local maintenance
 

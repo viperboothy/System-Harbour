@@ -1,20 +1,95 @@
-"""Explicit, per-user updates. Never install into a checkout or run a downloaded installer."""
+"""Explicit per-user updates and snapshot recovery. Never run a downloaded installer."""
+import http.client
+import json
 import os
 from pathlib import Path
+import re
+import select
+import subprocess
+import sys
 import tempfile
 import threading
 
 from cooler_adapters import VERSION
+from desktop_preferences import atomic_text
 import github_releases
 import maintenance
-from update_package import unpack_verified
+from update_package import read_snapshot, unpack_verified
 
 
 RESULTS = {
     'installed': 'System Harbour updated to v' + VERSION + '. Your previous version was saved.',
-    'unchanged': 'Update cancelled. The previous version was retained. Check cooling and local storage before retrying.',
+    'unchanged': 'Installation cancelled or startup check failed. The original version was retained. Review cooling and local storage before retrying.',
     'repair': 'The update could not restore all files. Exit and reinstall from a known-good SteamOS ZIP.',
 }
+DEFAULT_PREFERENCES = {'automatic': False, 'channel': 'beta'}
+SNAPSHOT_ERRORS = (ValueError, SyntaxError, TypeError, OSError, RecursionError, OverflowError)
+
+
+def _valid_preferences(prefs):
+    return (isinstance(prefs, dict) and set(prefs) == set(DEFAULT_PREFERENCES)
+            and type(prefs['automatic']) is bool and prefs['channel'] in ('beta', 'stable'))
+
+
+def preferences(controller, save=None):
+    """Preferences are local, default off and independent of profiles and diagnostics."""
+    config = getattr(controller, 'config', None)
+    if not config:
+        if save is not None:
+            raise ValueError('Local update preferences are unavailable.')
+        return DEFAULT_PREFERENCES.copy()
+    path = config / 'updates.json'
+    if save is not None:
+        if not _valid_preferences(save):
+            raise ValueError('Invalid update preferences.')
+        if config.is_symlink() or path.is_symlink():
+            raise ValueError('Cannot save preferences through a symbolic link.')
+        atomic_text(path, json.dumps(save) + '\n')
+        return save
+    try:
+        if not config.is_symlink() and maintenance.regular(path) and path.stat().st_size <= 1024:
+            saved = json.loads(path.read_text())
+            if _valid_preferences(saved):
+                return saved
+    except (ValueError, OSError, RecursionError):
+        pass
+    return DEFAULT_PREFERENCES.copy()
+
+
+def _rollback_files(config, name, selection):
+    version, digest, files = read_snapshot(config, name, compile_sources=True)
+    if selection != (version, digest) or not github_releases.is_newer(VERSION, version):
+        raise ValueError('The snapshot changed. Review your rollback options again.')
+    return files
+
+
+def probe_startup(dest, version):
+    """After an approved install, test the real demo backend before releasing rollback copies."""
+    with tempfile.TemporaryDirectory(prefix='system-harbour-probe-') as home:
+        env = {'HOME': home, 'PATH': os.defpath, 'LANG': 'C.UTF-8'}
+        cmd = [sys.executable, '-EsB', str(dest / 'controller.py'), '--demo', '--no-browser', '--no-auth']
+        with subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, cwd=home, env=env) as child:
+            try:
+                if not select.select([child.stdout], [], [], 12)[0]:
+                    return False
+                line = os.read(child.stdout.fileno(), 1024)
+                match = re.fullmatch(rb'System Harbour: http://127\.0\.0\.1:(\d{1,5})/#([\w-]{32,128})\s*', line)
+                if not match:
+                    return False
+                conn = http.client.HTTPConnection('127.0.0.1', int(match[1]), timeout=3)
+                try:
+                    conn.request('GET', '/api/version-changes', headers={'X-Controller-Token': match[2]})
+                    response = conn.getresponse()
+                    if response.status != 200:
+                        return False
+                    body = json.loads(response.read(1024 * 1024))
+                    return isinstance(body, dict) and body.get('version') == version
+                finally:
+                    conn.close()
+            finally:
+                if child.poll() is None:
+                    child.kill()
 
 
 def require_idle(server):
@@ -45,7 +120,7 @@ def installed_paths():
     return dest, config
 
 
-def replace_files(dest, config, staged):
+def replace_files(dest, config, staged, *, probe_version=None):
     """Called after shutdown with the single-instance lock held. Keep rollback copies off the write path."""
     names = maintenance.FILES + maintenance.EXTRAS
     if not maintenance.snapshot(dest, config):
@@ -65,7 +140,10 @@ def replace_files(dest, config, staged):
             for name in names:
                 os.replace(staged / name, dest / name)
                 changed.append(name)
-        except OSError:
+            if probe_version and not probe_startup(dest, probe_version):
+                raise ValueError('Application startup check failed.')
+        # Any failed switch or startup check must restore every already-replaced file.
+        except Exception:
             restored = True
             for name in reversed(changed):
                 try:
@@ -83,6 +161,9 @@ class Updates:
         self.requests = self.sequence = 0
         self.pending = False
         self.offer = self.payload = None
+        self.automatic_checked = False
+        self.snapshots = {}
+        self.rollback_target = None
 
     def enter(self):
         with self.gate:
@@ -108,10 +189,33 @@ class Updates:
 
     def _operation(self, server, data):
         op = data.get('operation')
-        if data == {'operation': 'check'}:
+        if data == {'operation': 'preferences'}:
+            return preferences(server.controller)
+        if op == 'save_preferences' and set(data) == {'operation', 'automatic', 'channel'}:
+            old = preferences(server.controller)
+            saved = preferences(server.controller, {k: data[k] for k in DEFAULT_PREFERENCES})
+            if old['channel'] != saved['channel']:
+                self.offer = self.payload = None
+            return saved
+        if data in ({'operation': 'check'}, {'operation': 'auto_check'}):
+            prefs = preferences(server.controller)
+            if op == 'auto_check' and (not prefs['automatic'] or self.automatic_checked):
+                return {'skipped': True, 'available': False}
+            self.automatic_checked = True
             self.offer = self.payload = None
-            self.offer = github_releases.check_release(VERSION)
+            self.offer = github_releases.check_release(VERSION, prefs['channel'])
             return self.offer
+        if data == {'operation': 'snapshots'}:
+            return self.list_snapshots()
+        if op == 'rollback' and set(data) == {'operation', 'name', 'version', 'confirmed'}:
+            name = data['name']
+            selected = self.snapshots.get(name) if isinstance(name, str) else None
+            if data['confirmed'] is not True or not selected or selected[0] != data['version']:
+                raise ValueError('Review and confirm a compatible snapshot before rollback.')
+            _, config = installed_paths()
+            maintenance.require_revoked_gpu()
+            _rollback_files(config, name, selected)
+            return self.request_restart(server, (name, selected))
         fields = {'operation', 'version', 'sha256'}
         if op == 'install':
             fields.add('confirmed')
@@ -131,6 +235,42 @@ class Updates:
             return {'message': 'Package and SHA-256 verified. Ready to install.', 'ready': True}
         if data['confirmed'] is not True or self.payload is None:
             raise ValueError('Download, verify and approve the update first.')
+        return self.request_restart(server)
+
+    def list_snapshots(self):
+        _, config = installed_paths()
+        root = config / 'app-rollbacks'
+        self.snapshots.clear()
+        if root.is_symlink():
+            raise ValueError('The snapshot folder must not be a symbolic link.')
+        rows = []
+        paths = sorted((p for p in root.glob('snapshot-*') if maintenance.SNAPSHOT_NAME.fullmatch(p.name)),
+                       reverse=True)
+        for path in paths[:20]:
+            row = dict(name=path.name, created=int(path.name.rsplit('-', 1)[1]) // 10**9,
+                       version='', compatible=False,
+                       warning='Incomplete, incompatible or damaged snapshot. Use a known-good installer.')
+            try:
+                version, digest, files = read_snapshot(config, path.name)
+                if github_releases.is_newer(version, '0.0.0'):
+                    row['version'] = version
+                    if not github_releases.is_newer(VERSION, version):
+                        row['warning'] = 'Only earlier versions can be restored here.'
+                    elif github_releases.is_newer('1.9.0-beta.38', version):
+                        row['warning'] = 'Use the manual installer for this older version.'
+                    elif set(files) != set(maintenance.FILES + maintenance.EXTRAS):
+                        row['warning'] = 'Application file layout differs. Use the manual installer.'
+                    else:
+                        self.snapshots[path.name] = (version, digest)
+                        row.update(compatible=True, warning='Profiles stay in place. Earlier versions may ignore newer settings.')
+            except SNAPSHOT_ERRORS:
+                pass
+            rows.append(row)
+        message = ('Review recent snapshots. Revoke permanent GPU authorisation before rollback.'
+                   if rows else 'No saved application snapshots yet.')
+        return {'snapshots': rows, 'message': message}
+
+    def request_restart(self, server, rollback_target=None):
         with self.gate:
             sequence = self.sequence
             if self.requests != 1:
@@ -139,11 +279,14 @@ class Updates:
         with self.gate:
             if self.sequence != sequence or self.pending:
                 raise ValueError('Another command is in progress. Wait for it to finish and retry.')
+            self.rollback_target = rollback_target
             self.pending = True
+        if rollback_target:
+            return {'restarting': True, 'message': 'Restoring the selected version and restarting System Harbour.'}
         return {'restarting': True, 'message': 'Installing System Harbour and restarting. You can close this window if it stays open.'}
 
-    def finish(self, server):
-        """No network or firmware writes. Recheck conditions just before switching versions."""
+    def finish(self, server, *, verify_launch=False):
+        """Recheck idle state and bytes after shutdown. Only the installed app requests a demo launch."""
         if not self.pending:
             raise ValueError('Installation has not been confirmed.')
         try:
@@ -154,7 +297,15 @@ class Updates:
             dest, config = installed_paths()
             with tempfile.TemporaryDirectory(dir=dest, prefix='.update-') as tmp:
                 staged = Path(tmp)
-                unpack_verified(self.payload, self.offer['version'], self.offer['sha256'], staged)
-                return replace_files(dest, config, staged)
-        except (ValueError, SyntaxError, TypeError, OSError):
+                if self.rollback_target:
+                    maintenance.require_revoked_gpu()
+                    name, selected = self.rollback_target
+                    version = selected[0]
+                    for filename, data in _rollback_files(config, name, selected).items():
+                        (staged / filename).write_bytes(data)
+                else:
+                    version = self.offer['version']
+                    unpack_verified(self.payload, version, self.offer['sha256'], staged)
+                return replace_files(dest, config, staged, probe_version=version if verify_launch else None)
+        except SNAPSHOT_ERRORS:
             return 'unchanged'

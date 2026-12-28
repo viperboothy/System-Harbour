@@ -7,7 +7,7 @@ import platform
 import subprocess
 from pathlib import Path
 
-VERSION = '1.9.0-beta.38'
+VERSION = '1.9.0-beta.39'
 # Representative documented driver families, not a System Harbour verification list.
 CATALOGUE = (
     ('Corsair','Hydro Pro XT / Platinum; iCUE Elite RGB','1.8.1 / 1.14.0'),
@@ -90,6 +90,7 @@ class LiquidctlReader:
 
 def hwmon_snapshot(root=Path('/sys/class/hwmon')):
     """Read existing fan tachometers. No assumptions about physical header identity."""
+    from cooling_tools import NCT_DRIVERS, read_int
     rows=[]
     for dev in sorted(root.glob('hwmon*'))[:128]:
         try: driver=safe_label((dev/'name').read_text().strip())
@@ -99,7 +100,15 @@ def hwmon_snapshot(root=Path('/sys/class/hwmon')):
             if not match: continue
             try: rpm=int(path.read_text().strip()); rpm=rpm if 0<=rpm<=50000 else None
             except (OSError,ValueError): rpm=None
-            rows.append({'driver':driver,'channel':int(match[1]),'rpm':rpm,'adapter':'hwmon','control':'not assessed'})
+            row={'driver':driver,'channel':int(match[1]),'rpm':rpm,'adapter':'hwmon','control':'not assessed',
+                 'state':'monitoring only' if rpm is not None else 'unavailable'}
+            if driver in NCT_DRIVERS:
+                # Report the driver's own channel index and mode. Do not infer
+                # a CPU/case header, effective duty or permission to alter it.
+                mode=read_int(dev/f'pwm{match[1]}_enable')
+                row['family']='NCT motherboard monitor'
+                row['pwm_mode']=mode if mode in (0,1,2,3,4,5) else None
+            rows.append(row)
             if len(rows)>=256:return rows
     return rows
 
@@ -126,10 +135,19 @@ def snapshot(entries, root=Path('/sys/class/hwmon')):
 
 def feature_status(row):
     data=row.get('readings',[])
-    def observed(pattern): return any(re.search(pattern,r['label'],re.I) for r in data)
-    return {'fan telemetry':'observed' if observed('fan') else 'unverified',
-            'pump telemetry':'observed' if observed('pump') else 'unverified',
-            'coolant telemetry':'observed' if observed('liquid|coolant') else 'unverified',
+    def observed(pattern,units):
+        return any(r['unit'] in units and re.search(pattern,r['label'],re.I) for r in data)
+    def rotation(part):
+        values=[r['value'] for r in data if r['unit']=='RPM' and re.search(part,r['label'],re.I)]
+        if not values: return 'unverified'
+        return '0 RPM reported' if not any(values) else 'mixed zero and non-zero RPM' if 0 in values else 'non-zero RPM reported'
+    # A duty reading alone cannot establish fan or pump rotation. A zero RPM
+    # sample is retained as evidence without diagnosing a stall or fan failure.
+    return {'fan telemetry':'observed' if observed('fan',('RPM','%')) else 'unverified',
+            'fan speed':rotation('fan'),
+            'pump telemetry':'observed' if observed('pump',('RPM','%')) else 'unverified',
+            'pump speed':rotation('pump'),
+            'coolant telemetry':'observed' if observed('liquid|coolant',('°C',)) else 'unverified',
             'fan control':row['control'],'pump control':'not offered',
             'RGB / LCD / zero RPM':'not assessed by this adapter'}
 

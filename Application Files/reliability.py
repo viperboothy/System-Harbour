@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 from managed_rgb import ManagedRGB
 
-VERSION='1.9.0-beta.38'
+VERSION='1.9.0-beta.39'
 MAX_BACKUP=70*1024*1024
 
 
@@ -75,6 +75,7 @@ def validate_backup(d,demo):
     from game_profiles import GameProfiles
     if not isinstance(d,dict) or set(d)!={'schema','demo','profiles','controls'} or d['schema']!=1 or d['demo'] is not demo: raise ValueError('Invalid backup or wrong simulation mode.')
     profiles=GameProfiles.validate(d['profiles']); profiles['enabled']=False
+    profiles['auto_display']=profiles['auto_brightness']=False
     return dict(schema=1,demo=demo,profiles=profiles,controls=clean_preferences(d['controls']))
 
 
@@ -459,3 +460,112 @@ def save_diagnostic(config,demo,report):
     except BaseException:
         Path(name).unlink(missing_ok=True);raise
     return Path(name)
+
+
+# Local averages only. Nothing here is used by cooling control, approval or startup.
+_TREND_LOCK = threading.Lock()
+_TREND_DAYS = (0, 7, 30, 90)
+_TREND_METRICS = {'cpu': 150, 'gpuCore': 150, 'gpuHotspot': 150, 'gpuMemory': 150,
+                  'liquid': 100, 'rpm': 50000, 'rad': 50000, 'pump': 50000,
+                  'gpuLoad': 100, 'cpuLoad': 100, 'gpuDuty': 100}
+_TREND_GROUPS = ('idle', 'game', 'high', 'mixed')
+
+
+def session_hint(demo=False):
+    """Describe the inherited session environment without probing games or hardware."""
+    if demo:
+        return 'Demo session'
+    desktop = ' '.join(os.getenv(key, '') for key in
+                       ('XDG_CURRENT_DESKTOP', 'XDG_SESSION_DESKTOP', 'DESKTOP_SESSION')).lower()
+    if 'gamescope' in desktop or os.getenv('GAMESCOPE_WAYLAND_DISPLAY'):
+        return 'Gamescope detected · Gaming Mode unconfirmed'
+    return 'Desktop session detected' if desktop.strip() else 'Session type unavailable'
+
+
+def _trend_value(key, value):
+    return (key in _TREND_METRICS and type(value) in (int, float)
+            and 0 <= value <= _TREND_METRICS[key])
+
+
+def _valid_day(row):
+    if (not isinstance(row, dict) or set(row) != {'day','source','group','metrics'}
+            or type(row['day']) is not int or not isinstance(row['source'], str)
+            or not re.fullmatch('[a-f0-9]{32}', row['source']) or row['group'] not in _TREND_GROUPS
+            or not isinstance(row['metrics'], dict) or not row['metrics']):
+        return False
+    return all(isinstance(pair, list) and len(pair)==2 and _trend_value(key, pair[0])
+               and type(pair[1]) is int and 0 < pair[1] <= 1440
+               for key, pair in row['metrics'].items())
+
+
+def _load_trends(path):
+    if not path.exists():
+        return {'days':0, 'revision':'0', 'rows':[], 'last':0}
+    d = read_json(path, 2*1024*1024)
+    if (not isinstance(d, dict) or set(d) != {'days','revision','rows','last'}
+            or type(d['days']) is not int or d['days'] not in _TREND_DAYS
+            or not isinstance(d['revision'], str) or not re.fullmatch('[0-9]{1,24}',d['revision'])
+            or type(d['last']) is not int or not isinstance(d['rows'], list)
+            or len(d['rows']) > 720 or not all(_valid_day(row) for row in d['rows'])):
+        raise ValueError('Invalid local trends. Clear the saved trends to start again.')
+    return d
+
+
+def health_trends(config, demo, data, now=None):
+    """Keep bounded daily means of one-minute windows, separated by device and workload."""
+    path = Path(config)/(prefix(demo)+'health-trends.json')
+    now = int(time.time() if now is None else now)
+    day = now // 86400
+    action = data.get('action')
+    fields = {'read':set(), 'save':{'days','confirmed'}, 'clear':{'confirmed'},
+              'sample':{'group','metrics','revision'}}
+    if (not isinstance(action,str) or action not in fields
+            or set(data) != {'operation','action','source'} | fields[action]
+            or data['operation'] != 'health_trends'
+            or not isinstance(data['source'], str) or not 1 <= len(data['source']) <= 1024):
+        raise ValueError('Invalid trend request.')
+    if action in ('save','clear') and data['confirmed'] is not True:
+        raise ValueError('Confirm this local trend change first.')
+    source = hashlib.sha256(data['source'].encode('utf-8')).hexdigest()[:32]
+    with _TREND_LOCK:
+        if path.is_symlink():
+            raise ValueError('Invalid local trend file.')
+        if action=='clear':
+            path.unlink(missing_ok=True)
+        d = _load_trends(path)
+        if action=='save':
+            if type(data['days']) is not int or data['days'] not in _TREND_DAYS:
+                raise ValueError('Choose a supported retention period.')
+            d.update(days=data['days'], revision=str(time.time_ns()))
+        previous = len(d['rows'])
+        rows = d['rows'] = [r for r in d['rows'] if day-d['days'] < r['day'] <= day]
+        changed = previous != len(rows) or action=='save'
+        if action=='sample':
+            if not d['days'] or data['revision'] != d['revision']:
+                raise ValueError('Trend preferences changed. Refresh the trend view.')
+            metrics = data['metrics']
+            if (data['group'] not in _TREND_GROUPS or not isinstance(metrics, dict)
+                    or not metrics or not all(_trend_value(k,v) for k,v in metrics.items())):
+                raise ValueError('Invalid trend sample.')
+            if not 0 <= now-d['last'] < 60:
+                row = next((r for r in rows if r['day']==day and r['source']==source
+                            and r['group']==data['group']), None)
+                if row is None:
+                    row = {'day':day, 'source':source, 'group':data['group'], 'metrics':{}}
+                    rows.append(row)
+                for k, value in metrics.items():
+                    mean, n = row['metrics'].get(k, [0,0])
+                    if n < 1440:
+                        row['metrics'][k] = [round(mean + (value-mean)/(n+1), 6), n+1]
+                d['last'] = now
+                rows[:] = rows[-720:]
+                changed = True
+        if changed:
+            if d['days']:
+                ManagedRGB.atomic_json(path,d)
+            else:
+                path.unlink(missing_ok=True)
+        return {'days':d['days'], 'revision':d['revision'], 'session':session_hint(demo),
+                'rows':[{'date':time.strftime('%Y-%m-%d', time.gmtime(r['day']*86400)),
+                         'group':r['group'], 'metrics':r['metrics']}
+                        for r in rows if r['source']==source]}
