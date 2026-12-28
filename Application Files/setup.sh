@@ -33,7 +33,8 @@ PY2
   echo 'Install upstream liquidctl udev rules in /etc/udev/rules.d/71-liquidctl.rules. This grants local access to supported devices according to the upstream rules. Requires sudo and internet; no passwordless sudo configuration.'
   confirm 'Download rules for review?' || exit 0
   tmp=$(mktemp); trap 'rm -f "$tmp"' EXIT
-  curl -fLsS --proto '=https' --max-time 60 'https://raw.githubusercontent.com/liquidctl/liquidctl/main/extra/linux/71-liquidctl.rules' -o "$tmp"
+  curl -fLsS --proto '=https' --max-time 60 'https://raw.githubusercontent.com/liquidctl/liquidctl/0825fc42ade3e77a559bdbb5758ec2a8e2d67ad6/extra/linux/71-liquidctl.rules' -o "$tmp"
+  printf '%s  %s\n' '0368d069b707328e2b260191b0a37a55c56ffe134ca58960ffb174da5a5d9196' "$tmp" | sha256sum --check --status || { echo 'USB rule integrity check failed.' >&2; exit 1; }
   cat "$tmp"
   echo 'Review these upstream rules. Existing local rules will not be overwritten.'
   confirm 'Install these rules?' || exit 0

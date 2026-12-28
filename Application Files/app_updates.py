@@ -60,6 +60,7 @@ def _rollback_files(config, name, selection):
     version, digest, files = read_snapshot(config, name, compile_sources=True)
     if selection != (version, digest) or not github_releases.is_newer(VERSION, version):
         raise ValueError('The snapshot changed. Review your rollback options again.')
+    maintenance.check_profile_compatibility(config,version)
     return files
 
 
@@ -98,6 +99,13 @@ def require_idle(server):
     c = server.controller
     if not c.startup_done or not c.external_startup_done or c.pending_actions:
         raise ValueError('Wait for startup and hardware commands to finish.')
+    if getattr(c,'_lcd_test',None):
+        raise ValueError('Finish the Kraken screen test before restarting.')
+    if getattr(getattr(c,'lights',None),'identify_job',None):
+        raise ValueError('Finish or cancel the lighting test before restarting.')
+    thermal = getattr(server, 'thermal_lighting', None)
+    if thermal and thermal.state()['active']:
+        raise ValueError('Stop the active temperature lighting session before restarting.')
     if c.radiator_boost.active or c.radiator_boost.recovery_ok is False:
         raise ValueError('Stop the CPU radiator test and verify cooling first.')
     if gpu.PERMANENT_SETUP_BUSY.is_set() or not gpu.CURVE_LOCK.acquire(blocking=False):
@@ -123,7 +131,11 @@ def installed_paths():
 def replace_files(dest, config, staged, *, probe_version=None):
     """Called after shutdown with the single-instance lock held. Keep rollback copies off the write path."""
     names = maintenance.FILES + maintenance.EXTRAS
-    if not maintenance.snapshot(dest, config):
+    pending = dest / maintenance.INTERRUPTED
+    if pending.is_symlink() or pending.exists():
+        raise ValueError('An interrupted update needs recovery before another update.')
+    snapshot = maintenance.snapshot(dest, config)
+    if not snapshot:
         raise ValueError('Could not save the previous installation.')
     with tempfile.TemporaryDirectory(dir=dest, prefix='.previous-') as tmp:
         previous = Path(tmp)
@@ -135,6 +147,10 @@ def replace_files(dest, config, staged, *, probe_version=None):
             # Invalidate timestamp-based Python caches for a same-second replacement.
             if name.endswith('.py') and int(old.stat().st_mtime) == int(new.stat().st_mtime):
                 os.utime(new, (new.stat().st_atime, new.stat().st_mtime + 1))
+        # Leave a durable pointer if the process is killed between replacements.
+        # Replace the startup guard last, including when rolling back to an older build.
+        names = tuple(n for n in names if n != 'controller.py') + ('controller.py',)
+        atomic_text(pending, snapshot.name + '\n')
         changed = []
         try:
             for name in names:
@@ -142,6 +158,7 @@ def replace_files(dest, config, staged, *, probe_version=None):
                 changed.append(name)
             if probe_version and not probe_startup(dest, probe_version):
                 raise ValueError('Application startup check failed.')
+            pending.unlink()
         # Any failed switch or startup check must restore every already-replaced file.
         except Exception:
             restored = True
@@ -150,6 +167,11 @@ def replace_files(dest, config, staged, *, probe_version=None):
                     os.replace(previous / name, dest / name)
                 except OSError:
                     restored = False
+            if restored:
+                try:
+                    pending.unlink(missing_ok=True)
+                except OSError:
+                    return 'repair'
             return 'unchanged' if restored else 'repair'
     return 'installed'
 
@@ -261,6 +283,12 @@ class Updates:
                     elif set(files) != set(maintenance.FILES + maintenance.EXTRAS):
                         row['warning'] = 'Application file layout differs. Use the manual installer.'
                     else:
+                        try:
+                            maintenance.check_profile_compatibility(config,version)
+                        except ValueError as exc:
+                            row['warning']=str(exc)
+                            rows.append(row)
+                            continue
                         self.snapshots[path.name] = (version, digest)
                         row.update(compatible=True, warning='Profiles stay in place. Earlier versions may ignore newer settings.')
             except SNAPSHOT_ERRORS:

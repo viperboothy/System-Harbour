@@ -50,6 +50,15 @@ class OneClickTests(unittest.TestCase):
         response=Response(data);response.headers={'Content-Length':str(len(data))}
         opener=Mock();opener.open.return_value=response
         with patch('rgb_install.urllib.request.build_opener',return_value=opener),patch('rgb_install.platform.machine',return_value='x86_64'):
+            probe=Mock()
+            with self.assertRaisesRegex(ValueError,'checksum mismatch'):
+                download_image(base,probe,lambda p:None)
+            probe.assert_not_called()
+            self.assertEqual(old.read_bytes(),b'old')
+        response=Response(data);response.headers={'Content-Length':str(len(data))}
+        opener.open.return_value=response
+        import hashlib
+        with patch('rgb_install.urllib.request.build_opener',return_value=opener),patch('rgb_install.platform.machine',return_value='x86_64'),patch('rgb_install.IMAGE_SHA256',hashlib.sha256(data).hexdigest()):
             self.assertEqual(download_image(base,lambda p:None,lambda p:None),str(old));self.assertEqual(old.read_bytes(),bytes(data))
         response=Response(b'partial');response.headers={'Content-Length':'100'};opener.open.return_value=response
         with patch('rgb_install.urllib.request.build_opener',return_value=opener),patch('rgb_install.platform.machine',return_value='x86_64'):

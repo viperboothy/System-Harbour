@@ -6,7 +6,15 @@ printf 'Install/repair OpenRGB SDK bridge in your home folder? Internet required
 read -r answer
 [[ "$answer" =~ ^[yY]$ ]] || exit 0
 python3 -m venv "$base/openrgb-venv"
-"$base/openrgb-venv/bin/python" -m pip install --upgrade openrgb-python
+requirements=$(mktemp)
+trap 'rm -f -- "$requirements"' EXIT
+python3 -I - "$(dirname -- "$0")" > "$requirements" <<'PYSDK'
+import sys
+sys.path.insert(0,sys.argv[1])
+from rgb_install import SDK_REQUIREMENT
+print(SDK_REQUIREMENT)
+PYSDK
+"$base/openrgb-venv/bin/python" -m pip install --require-hashes --only-binary=:all: -r "$requirements"
 "$base/openrgb-venv/bin/python" -c 'from openrgb import OpenRGBClient; from openrgb.utils import RGBColor; print("SDK bridge ready")'
 if [[ -x "$base/OpenRGB.AppImage" ]] || command -v openrgb >/dev/null; then
   echo 'OpenRGB executable found.'

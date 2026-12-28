@@ -18,7 +18,11 @@ class SupervisedStaticTests(unittest.TestCase):
     def test_timeout_recovers_once(self):
         self.now=60; self.assertFalse(self.watch.tick()['holding']); self.watch.tick(); self.reset.assert_called_once_with(self.dev)
     def test_heartbeat_renews_lease(self):
-        self.now=55; self.watch.heartbeat(); self.now=100; self.assertTrue(self.watch.tick()['holding']); self.now=116; self.assertFalse(self.watch.tick()['holding'])
+        # The helper continues sampling between client heartbeats.
+        for self.now in range(2,55,2): self.assertTrue(self.watch.tick()['holding'])
+        self.now=55; self.watch.heartbeat()
+        for self.now in range(56,115,2): self.assertTrue(self.watch.tick()['holding'])
+        self.now=116; self.assertFalse(self.watch.tick()['holding'])
     def test_late_stall(self):
         self.watch.tick(); self.observe.return_value.update(pwm_raw=0,fan_rpm=0)
         self.assertTrue(self.watch.tick()['holding']); self.assertTrue(self.watch.tick()['holding']); self.assertFalse(self.watch.tick()['holding']); self.reset.assert_called_once()

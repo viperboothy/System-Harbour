@@ -48,14 +48,43 @@ def _path(config, demo):
 
 def _read(path):
     try:
-        if path.is_symlink() or path.stat().st_size > 2*1024*1024: return []
+        if path.is_symlink() or path.stat().st_size > 2*1024*1024 or not path.is_file(): return []
         data=json.loads(path.read_text())
-        return [s for s in data[-MAX_SNAPSHOTS:] if isinstance(s,dict) and isinstance(s.get('drives'),list)] if isinstance(data,list) else []
-    except (OSError,ValueError): return []
+        return [s for s in data[-MAX_SNAPSHOTS:] if isinstance(s,dict) and type(s.get('checked')) in (float,int) and isinstance(s.get('drives'),list) and all(isinstance(d,dict) for d in s['drives'])] if isinstance(data,list) else []
+    except (OSError,ValueError,RecursionError): return []
+
+
+def _limit_path(config, demo):
+    return Path(config) / ('demo-storage-limit.json' if demo else 'storage-limit.json')
+
+
+def limit(config, demo):
+    path = _limit_path(config, demo)
+    try:
+        if path.is_symlink() or path.stat().st_size > 32 or not path.is_file():
+            return 0
+        n = json.loads(path.read_text())
+        return n if type(n) is int and n in (0,10,30,MAX_SNAPSHOTS) else 0
+    except FileNotFoundError:
+        return MAX_SNAPSHOTS
+    except (OSError,ValueError):
+        return 0
+
+
+def set_limit(config, demo, n, confirmed):
+    if confirmed is not True or type(n) is not int or n not in (0,10,30,MAX_SNAPSHOTS):
+        raise ValueError('Confirm the new storage history limit.')
+    with _LOCK:
+        path = _path(config,demo)
+        rows = _read(path) if n else []
+        ManagedRGB.atomic_json(_limit_path(config, demo), n)
+        ManagedRGB.atomic_json(path, rows[-n:] if n else [])
 
 
 def history(config,demo):
-    with _LOCK: return _read(_path(config,demo))
+    with _LOCK:
+        n = limit(config,demo)
+        return _read(_path(config,demo))[-n:] if n else []
 
 
 def record(config,demo,snapshot):
@@ -64,7 +93,8 @@ def record(config,demo,snapshot):
     row={'checked':snapshot['checked'],'drives':[{k:d[k] for k in ('device','model','kind','bytes','state','metrics','temperature_source','smart_updated','smart_source') if k in d} for d in snapshot['drives'][:16]],'capacity':snapshot.get('capacity',[])[:32]}
     with _LOCK:
         path=_path(config,demo)
-        ManagedRGB.atomic_json(path,(_read(path)+[row])[-MAX_SNAPSHOTS:])
+        n = limit(config,demo)
+        if n: ManagedRGB.atomic_json(path,(_read(path)+[row])[-n:])
 
 
 def clear(config,demo):

@@ -6,6 +6,7 @@ from pathlib import Path
 # Fixed allowlist: never copy arbitrary executable files from a snapshot.
 FILES = tuple('desktop_preferences.py driver_setup.py game_profiles.py gpu_cooling.py desktop_window.py install-window.sh lcd_repair.py controller.py cooling_tools.py portable.py external_rgb.py hardware_inventory.py hardware_capabilities.py cooler_adapters.py system_monitor.py reliability.py beta_features.py storage_health.py storage_history.py BETA_TESTING.md managed_rgb.py rgb_install.py rgb_sdk.py openrgb_setup.sh setup.sh interface.html README.md icon.svg'.split())
 EXTRAS = ('maintenance.py','app_updates.py','github_releases.py','update_package.py','ram_access.py','RELEASE_READINESS.md','COMPATIBILITY.md','PRIVACY.md','BUG_REPORT.md','THIRD_PARTY.md','permanent-gpu-auth.sh')
+INTERRUPTED = '.system-harbour-update-pending'
 LEGACY_BENCHMARK = 'benchmark_demo.py'
 OPTIONAL_SNAPSHOT_FILES = EXTRAS + (LEGACY_BENCHMARK,)
 SNAPSHOT_NAME = re.compile(r'snapshot-[0-9]{8}-[0-9]{6}-[0-9]{1,20}')
@@ -77,11 +78,98 @@ def atomic_copy(src,dst):
     finally: Path(tmp).unlink(missing_ok=True)
 
 
+def _unique_fields(pairs):
+    # This maintenance script survives CLI rollbacks to beta.38 and beta.39.
+    # Their game_profiles modules do not include a duplicate-key check.
+    data={}
+    for key,value in pairs:
+        if key in data:
+            raise ValueError('Duplicate settings field.')
+        data[key]=value
+    return data
+
+
+def _rollback_json(path,limit):
+    if not regular(path) or path.stat().st_size>limit:
+        raise ValueError('Unsafe settings file.')
+    return json.loads(path.read_text(encoding='utf-8'),object_pairs_hook=_unique_fields)
+
+
+def _snapshot_version(source):
+    # The beta.38 verifier requires an explicit version and returns None.
+    # Both verifier generations check the header and both source constants.
+    from update_package import _check_version
+    files={n:(source/n).read_bytes() for n in ('cooler_adapters.py','reliability.py','interface.html')}
+    header=re.findall(r'<div class="eyebrow">LINUX HARDWARE MANAGEMENT · V([^<]+)</div>',
+                      files['interface.html'].decode('utf-8'))
+    if len(header)!=1:
+        raise ValueError('Snapshot version is unavailable.')
+    _check_version(files,header[0])
+    return header[0]
+
+
+def check_profile_compatibility(config, version):
+    """Never hand new targeting rules to an older writer that ignores them."""
+    match=re.fullmatch(r'1\.9\.0-beta\.([0-9]{1,9})',version or '')
+    # A missing version (legacy CLI snapshot) must receive the strictest checks.
+    if (match and int(match[1])>=42) or re.fullmatch(r'1\.9\.0(?:-rc\.[0-9]+)?',version or ''):
+        return
+    build=int(match[1]) if match else 0
+    # Older releases always keep 60 drive snapshots. Do not silently undo
+    # an explicit reduction or an opt-out, even for a beta.41 rollback.
+    limit=config/'storage-limit.json'
+    if limit.exists() or limit.is_symlink():
+        try:
+            retained=_rollback_json(limit,32)
+        except (ValueError,OSError,RecursionError):
+            retained=None
+        if type(retained) is not int or retained!=60:
+            raise ValueError('This version always keeps 60 storage snapshots. Choose beta.42 or later to preserve your storage history limit.')
+    if build>=41: return
+    startup=config/'startup-profile.json'
+    if build<40 and (startup.exists() or startup.is_symlink()):
+        try:
+            settings=_rollback_json(startup,4096)
+            if (not isinstance(settings,dict) or type(settings.get('enabled')) is not bool
+                    or type(settings.get('desktop',False)) is not bool
+                    or not isinstance(settings.get('name'),str) or not 0<len(settings['name'])<=60):
+                raise ValueError()
+        except (ValueError,TypeError,OSError,RecursionError):
+            raise ValueError('Save a valid startup profile preference before rolling back.') from None
+        if settings['enabled'] and settings.get('desktop'):
+            raise ValueError('Disable Use desktop profile on launch or disable the startup profile before rolling back.')
+    for file in ('game-profiles.json','pending-restore.json'):
+        path=config/file
+        if not path.is_symlink() and not path.exists():
+            continue
+        try:
+            from game_profiles import GameProfiles
+            data=_rollback_json(path,(70 if file=='pending-restore.json' else 64)*1024*1024)
+            if file=='pending-restore.json':
+                data=data['profiles']
+            GameProfiles.validate(data)
+        except (ValueError,KeyError,TypeError,AttributeError,ImportError,OSError,RecursionError):
+            raise ValueError('Recover unreadable profiles before rolling back.') from None
+        if build<40 and any(p.get('individualLighting') for p in data['profiles'].values()):
+            raise ValueError('This version cannot preserve individual lighting. Back up and restore compatible profiles before rollback.')
+        if any(data.get(k) for k in ('foreground_only','auto_static','foregroundOnly')):
+            raise ValueError('Disable foreground-only detection and automatic picture recall before rollback.')
+        if build<39 and (data.get('auto_display') or data.get('auto_brightness') or any(
+                p.get('displayEnabled') is False or p.get('brightnessEnabled') is False
+                for p in data['profiles'].values())):
+            raise ValueError('This version cannot preserve the saved Kraken screen choices. Restore compatible profiles before rollback.')
+
+
 def rollback(dest,config,name):
     if not SNAPSHOT_NAME.fullmatch(name): raise ValueError('Choose a listed snapshot name.')
     source=folder(config/'app-rollbacks')/name
     if source.is_symlink(): raise ValueError('Invalid snapshot.')
     manifest=validate(source)
+    if 'update_package.py' in manifest:
+        version=_snapshot_version(source)
+    else:
+        version=None
+    check_profile_compatibility(config,version)
     # Keep the maintenance tool itself current, so recovery remains available.
     folder(dest)
     if any((dest/n).is_symlink() for n in FILES+OPTIONAL_SNAPSHOT_FILES): raise ValueError('Application contains symlinks.')
@@ -104,6 +192,25 @@ def rollback(dest,config,name):
     return previous
 
 
+def recover_update(dest, config):
+    """Called only while holding the installer lock after cooling checks."""
+    pending = dest / INTERRUPTED
+    if dest.is_symlink() or not regular(pending) or pending.stat().st_size > 128:
+        raise ValueError('No recoverable update marker. Use a trusted installer.')
+    name = pending.read_text('ascii').strip()
+    if not SNAPSHOT_NAME.fullmatch(name):
+        raise ValueError('Invalid recovery marker.')
+    source = folder(config/'app-rollbacks')/name
+    manifest = validate(source)
+    if set(manifest) != set(FILES + EXTRAS):
+        raise ValueError('Incomplete recovery snapshot.')
+    for filename in (*[n for n in manifest if n != 'controller.py'], 'controller.py'):
+        atomic_copy(source/filename, dest/filename)
+    if any(digest(dest/n) != expected for n, expected in manifest.items()):
+        raise ValueError('Reinstall from a trusted package.')
+    pending.unlink()
+
+
 def require_revoked_gpu():
     if Path('/var/lib/system-harbour-gpu/gpu_cooling.py').exists() or Path('/etc/systemd/system/system-harbour-gpu.socket').exists():
         raise ValueError('Revoke permanent GPU authorisation before rollback or uninstall.')
@@ -117,8 +224,7 @@ def require_idle():
 
 
 def uninstall(dest,config,bin_dir,apps):
-    if Path('/var/lib/system-harbour-gpu/gpu_cooling.py').exists() or Path('/etc/systemd/system/system-harbour-gpu.socket').exists():
-        raise ValueError('Revoke permanent GPU authorisation in Settings → Authorisation before uninstalling.')
+    require_revoked_gpu()
     # Retain data, optional venvs, dependencies, and the maintenance command itself.
     for n in FILES+tuple(n for n in OPTIONAL_SNAPSHOT_FILES if n!='maintenance.py'):
         if (dest/n).is_symlink(): raise ValueError('Refusing symlink application file.')
@@ -135,7 +241,7 @@ def uninstall(dest,config,bin_dir,apps):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation',choices=('list','snapshot','rollback','uninstall'))
+    parser.add_argument('operation',choices=('list','snapshot','rollback','uninstall','recover'))
     parser.add_argument('snapshot_name',nargs='?')
     parser.add_argument('--factory-cooling-verified',action='store_true',help='Confirm tests stopped, factory cooling verified, optional driver/OS changes reverted if needed, and app fully exited.')
     args=parser.parse_args();dest,config,bin_dir,apps=paths()
@@ -156,7 +262,12 @@ def main():
         if (config/'desktop-instance.lock').is_symlink(): raise ValueError('Invalid lock file.')
         with (config/'desktop-instance.lock').open('a+') as lock:
             fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB);require_idle()
-            if args.operation=='rollback':
+            if args.operation=='recover':
+                recover_update(dest,config)
+                print('Previous installation restored. Profiles retained.')
+            elif (dest/INTERRUPTED).exists() or (dest/INTERRUPTED).is_symlink():
+                raise ValueError('An interrupted update needs recovery or a manual reinstall first.')
+            elif args.operation=='rollback':
                 if not (bin_dir/'nzxt-rgb-controller').is_file(): raise ValueError('Application is not installed. Reinstall from the desired package instead.')
                 rollback(dest,config,args.snapshot_name or '');print('Application files restored. Profiles retained; review before applying.')
             else:

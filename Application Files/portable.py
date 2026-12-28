@@ -79,7 +79,8 @@ class PortableController(Controller):
     def __init__(self, *args, sudo_fallback=False, **kwargs):
         super().__init__(*args,**kwargs)
         self.sudo_fallback=sudo_fallback
-        from cooling_tools import RadiatorBoost
+        from cooling_tools import FanTests, RadiatorBoost
+        self.fan_tests=FanTests()
         self.radiator_boost=RadiatorBoost(self)
         self.binary=None if self.demo else find_liquidctl()
         from external_rgb import ExternalRGB
@@ -94,13 +95,19 @@ class PortableController(Controller):
         self.lcd_saved_status=''
         # Transient LCD state. Neither a poll nor an automated switch changes the saved manual image.
         self.lcd_edit_id=0
+        self._lcd_evidence=None
+        self._lcd_test=None
+        self._lcd_revision=0
+        self._lcd_result={'active':False,'ok':True,'message':'No screen test in progress.'}
         self.lcd_reconnect_id=0
         self._lcd_last_record=None
         self._lcd_online=None
         self.pending_actions=0
         self.pending_lock=threading.Lock()
         self.external_lock=threading.Lock()
-        self.sync_lock=threading.Lock()
+        self.sync_lock=threading.RLock()
+        from beta_features import DeviceLighting
+        self.lights=DeviceLighting(self)
         self.compatibility_entries=None
         self.compatibility_snapshot=None
         self.devices=[]; self.selected={r:None for r in ROLES}; self.scanned=False; self.scan_ok=False
@@ -398,8 +405,8 @@ class PortableController(Controller):
             self.lcd_saved_status='Saved display could not be restored; reapply or check Diagnostics.'
             reports.append(dict(ok=False,command='Restore saved LCD display',output=str(e)))
 
-    def profile_screen(self,display,changes,expected_edit,resumed=False):
-        """Apply only approved saved screen settings. Never initialise, upload or persist an image here.
+    def profile_screen(self,display,changes,expected_edit,resumed=False,*,allow_static=False):
+        """Apply only approved saved screen settings. Never initialise or persist an image. Static uploads require separate opt-in.
 
         The normal user command path already takes self.lock. Run the same validated LCD
         operation under that lock without re-entering action() or saving a manual graphic.
@@ -420,14 +427,16 @@ class PortableController(Controller):
                 self._lcd_last_record=None
             results={}
             if 'mode' in changes:
-                results['mode']=self._profile_mode(display)
+                if self._lcd_test and 'brightness' not in changes:
+                    self._restore_lcd_test()
+                results['mode']=self._profile_mode(display,allow_static)
             if 'brightness' in changes:
                 results['brightness']=self._profile_lcd_command({'mode':'brightness','value':display['brightness']})
             return results
         finally:
             self.lock.release()
 
-    def _profile_mode(self,display):
+    def _profile_mode(self,display,allow_static=False):
         record=display['record']
         if not record or record['device']!=display['device']:
             return 'skipped','No display mode saved for this Kraken.'
@@ -435,12 +444,22 @@ class PortableController(Controller):
         mode=settings['mode']
         if mode!='gif' and self._lcd_last_record==record:
             return 'accepted','Last accepted screen mode already matches.'
-        if mode=='static':
+        if mode=='static' and allow_static is not True:
             return 'skipped','Apply the saved picture manually. Automatic uploads are disabled.'
         if display['device']==LCD_MODEL and not self.lcd_repair_enabled:
             return 'skipped','Review LCD repair approval before switching display modes.'
         if mode=='gif' and (display['device']!=LCD_MODEL or self.override or self.sudo_fallback):
             return 'skipped','Verified GIF reuse unavailable. Apply the animation manually.'
+        if mode=='static':
+            if self.override or self.sudo_fallback:
+                return 'skipped','Picture recall requires a standard unprivileged installation.'
+            if not self.demo:
+                self.gif_receipt.unlink(missing_ok=True)
+            result=self._profile_lcd_command(settings)
+            self._lcd_last_record=record if result[0]=='accepted' else None
+            if result[0]!='accepted':
+                return 'skipped','Picture upload unconfirmed. Check the display and retry manually.'
+            return result
         if mode not in ('gif','liquid'):
             return 'skipped','Saved display mode cannot be recalled.'
         self.lcd_restore_only=True
@@ -465,6 +484,12 @@ class PortableController(Controller):
 
     def kraken_action(self,action,settings,results):
         start=len(results)
+        # Restore under the existing device lock before a picture or
+        # orientation edit changes the screen identity. A newer brightness
+        # request still takes precedence over the timer.
+        if self._lcd_test and (action=='kraken_init' or
+                (action=='lcd' and isinstance(settings,dict) and settings.get('mode')!='brightness')):
+            self._restore_lcd_test()
         if action=='kraken_init':
             self._lcd_last_record=None
         if action=='lcd':
@@ -480,7 +505,80 @@ class PortableController(Controller):
             try: self.remember_applied_lcd(settings)
             except (OSError,ValueError) as e: results.append(dict(ok=False,command='Save LCD display',output='Display command accepted but settings could not be saved: '+str(e)))
 
+    def _lcd_identity(self):
+        return (self.selected.get('nzxt-kraken'),self.lcd_edit_id,self.lcd_reconnect_id)
+
     def _kraken_action_impl(self,action,settings,results):
+        record=action=='lcd' and isinstance(settings,dict) and settings.get('mode')=='brightness'
+        if record or action=='kraken_init':
+            self._lcd_evidence=None
+            self._lcd_revision+=1
+        count=len(results)
+        outcome=self._run_kraken(action,settings,results)
+        if record and len(results)>count and all(r.get('ok') for r in results[count:]):
+            self._lcd_evidence=(self._lcd_identity(),settings['value'])
+        return outcome
+
+    def lcd_test_status(self):
+        with self.lock:
+            level=None
+            if (self._lcd_evidence and self._lcd_evidence[0]==self._lcd_identity()
+                    and self.kraken_initialized and self._lcd_online is not False and not self._lcd_test):
+                level=self._lcd_evidence[1]
+            return dict(self._lcd_result,level=level,revision=self._lcd_revision)
+
+    def start_lcd_test(self,data):
+        if (not isinstance(data,dict) or set(data)!={'confirmed','level','device','revision'}
+                or data['confirmed'] is not True or type(data['level']) is not int):
+            raise ValueError('Review the screen test first.')
+        with self.lock:
+            if (type(data['revision']) is not int or self._lcd_revision!=data['revision']
+                    or self._lcd_test or not self._lcd_evidence or not self.kraken_initialized
+                    or self.radiator_boost.active or self._lcd_online is False
+                    or not data['device'] or self.selected.get('nzxt-kraken')!=data['device']
+                    or self._lcd_evidence!=(self._lcd_identity(),data['level'])):
+                raise ValueError('Screen state changed. Apply the desired brightness and review again.')
+            old=data['level']
+            target=25 if old>=50 else 60
+            token=object()
+            timer=threading.Timer(3,self.finish_lcd_test,args=(token,))
+            timer.daemon=True
+            state,_=self._profile_lcd_command({'mode':'brightness','value':target})
+            self._lcd_evidence=None
+            self._lcd_test=(token,timer,self._lcd_identity(),old)
+            self._lcd_result={'active':True,'ok':True,'message':f'Kraken brightness requested at {target}% for three seconds.'}
+            if state=='accepted':
+                try:
+                    timer.start()
+                    return dict(self._lcd_result)
+                except RuntimeError:
+                    pass
+            self._restore_lcd_test()
+            self._lcd_result.update(ok=False,message='Test failed. '+self._lcd_result['message'])
+            return dict(self._lcd_result)
+
+    def finish_lcd_test(self,token=None):
+        with self.lock:
+            if self._lcd_test and (token is None or self._lcd_test[0] is token):
+                self._restore_lcd_test()
+            return dict(self._lcd_result)
+
+    def _restore_lcd_test(self):
+        _,timer,identity,old=self._lcd_test
+        self._lcd_test=None
+        timer.cancel()
+        ok=False
+        if (self._lcd_identity()!=identity or self._lcd_evidence is not None
+                or not self.kraken_initialized or self._lcd_online is False):
+            message='Screen or connection changed. Restore skipped to preserve the newer choice. Check the display.'
+        else:
+            state,_=self._profile_lcd_command({'mode':'brightness','value':old})
+            ok=state=='accepted'
+            message=(f'Restore to {old}% accepted. Check the display.' if ok else
+                     f'Restore failed. Check the connection and reapply {old}% manually.')
+        self._lcd_result={'active':False,'ok':ok,'message':message}
+
+    def _run_kraken(self,action,settings,results):
         if action=='lcd' and isinstance(settings,dict) and settings.get('mode') in ('static','gif'):
             rotation=settings.get('image_rotation',0); optimise=settings.get('optimise_gif',False); simple=settings.get('simple_gif',False)
             if type(rotation) is not int or rotation not in (0,90,180,270) or type(optimise) is not bool or type(simple) is not bool or (simple and (optimise or settings['mode']!='gif')):
@@ -585,7 +683,7 @@ class PortableController(Controller):
                     for key, duty in re.findall(r'(?i)\b(Pump|Fan)\s+duty\s*:?\s*(\d+)\s*%', raw):
                         if 0 <= int(duty) <= 100: values[key.lower()+'_duty'] = int(duty)
                 if r['ok']:
-                    for channel, rpm in re.findall(r'(?im)^\s*Fan\s*(\d+)\s+speed\s*:?\s*(\d+)\s*rpm\b', raw):
+                    for channel, rpm in re.findall(r'(?im)^[\s├└─│]*Fan\s*(\d+)\s+speed\s*:?\s*(\d+)\s*rpm\b', raw):
                         values['fan'+channel] = int(rpm)
                 readings[role] = {'device': name, 'ok': bool(r['ok'] and values), 'values': values,
                     'error': '' if r['ok'] and values else ('No supported sensor readings in status output.' if r['ok'] else raw[:500]),
@@ -644,6 +742,13 @@ class PortableController(Controller):
         return {'ok':True,'path':f.name}
 
     def action(self,action,settings=None):
+        if action=='cancel_fan_test':
+            return {'ok':True,'stopping':self.fan_tests.stop()}
+        if action in ('fan_calibrate','static_nzxt_test','motherboard_boost','radiator_boost_start','hub_fan_speed','cooling'):
+            return self.fan_tests.run(lambda: self._dispatch(action,settings))
+        return self._dispatch(action,settings)
+
+    def _dispatch(self,action,settings):
         if action=='compatibility': return self.compatibility_action(settings)
         if action in ('fan_calibrate','motherboard_boost','radiator_boost_start','radiator_boost_stop'):
             from cooling_tools import calibrate,motherboard_boost
@@ -653,7 +758,7 @@ class PortableController(Controller):
                 state=self.radiator_boost.stop(); return {'ok':not state['active'] and state['recovery_ok'] is not False,**state}
             with self.lock:
                 if self.radiator_boost.active: raise ValueError('Stop CPU radiator test first.')
-                if action=='fan_calibrate': return calibrate(self,options)
+                if action=='fan_calibrate': return calibrate(self,options,cancel=self.fan_tests.cancel)
                 if self.demo: raise ValueError('Motherboard testing requires real hardware.')
                 return motherboard_boost(options.get('id'),options.get('confirmed'))
         if getattr(self,'radiator_boost',None) and self.radiator_boost.active and action=='cooling' and isinstance(settings,dict) and settings.get('mode')=='full':
@@ -671,7 +776,31 @@ class PortableController(Controller):
         if action=='dashboard_preferences':
             return {'ok':True,'dashboard_visibility':self.save_dashboard(settings)}
         if action=='sync_rgb':
-            with self.sync_lock: return self.sync_rgb(settings or {})
+            return self.sync_rgb(settings or {})
+        if action=='lighting_identify_targets':
+            return {'targets':self.lights.identify_targets()}
+        if action=='lighting_identify':
+            return self.lights.identify(settings or {})
+        if action=='lighting_identify_cancel':
+            return self.lights.finish_identify()
+        if action=='lighting_identify_status':
+            with self.sync_lock: return dict(self.lights.identify_result)
+        if action=='lighting_apply':
+            with self.sync_lock: return self.lights.apply(settings or {},selected=True)
+        if action in ('lighting_restore','lighting_off','lighting_undo','lighting_retry'):
+            with self.sync_lock: return self.lights.replay(action)
+        if action in ('external_scan','external_start','external_configure','external_repair_all'):
+            with self.sync_lock:
+                self.lights.invalidate()
+                return self._action(action,settings)
+        if action in ('apply','restore','external_apply','scan','select_device','initialize','static_nzxt_test','repair','external_stop','external_stop_all'):
+            with self.sync_lock:
+                if not self.lights.applying: self.lights.reset()
+                if action in EXTERNAL_ACTIONS: return self._action(action,settings)
+                with self.pending_lock: self.pending_actions+=1
+                try: return self._action(action,settings)
+                finally:
+                    with self.pending_lock: self.pending_actions-=1
         # OpenRGB uses a separate, NZXT-excluded backend. Do not starve Kraken status
         # while downloading, waiting for the GUI, or starting the SDK.
         if action in EXTERNAL_ACTIONS:
@@ -682,75 +811,8 @@ class PortableController(Controller):
             with self.pending_lock: self.pending_actions-=1
 
     def sync_rgb(self,settings):
-        """Apply a shared native effect to the selected NZXT hub and discovered SDK devices.
-        Never start a scan, install software, or enable a detector as part of sync.
-        The independent locks allow Kraken monitoring between commands.
-        """
-        color=settings.get('color','')
-        if not isinstance(color,str) or not re.fullmatch(r'[0-9a-fA-F]{6}',color): raise ValueError('Invalid sync colour.')
-        if type(settings.get('off',False)) is not bool: raise ValueError('Invalid off setting.')
-        effect=settings.get('effect','fixed')
-        if effect not in MASTER_EFFECTS: raise ValueError('Unsupported system lighting effect.')
-        off=settings.get('off',False); results=[]; applied=0; skipped=0; native_unscaled=[]
-        rgb_only=settings.get('rgb_only',False)
-        if type(rgb_only) is not bool: raise ValueError('Invalid RGB-only flag.')
-        # Brightness is opt-in to preserve old clients; scale the unmodified chosen
-        # RGB colour once, not the previously dimmed output. LCD uses native percent.
-        brightness=integer(settings['brightness'],0,100,'System brightness') if 'brightness' in settings else None
-        if brightness is not None:
-            if off: brightness=0
-            color=''.join(f'{(int(color[i:i+2],16)*brightness+50)//100:02x}' for i in (0,2,4))
-            off=off or brightness==0
-        preference={'color':settings['color'].lower(),'brightness':settings['brightness'],'off':off} if brightness is not None else None
-        if preference is not None and effect!='fixed': preference['effect']=effect
-        lcd_applied=None
-        dashboard_rgb={'nzxt':None,'external':{},'lcd_brightness':None}
-        # Only use the selected, initialized NZXT controller; no extra initialization.
-        if self.initialized and 'sync' in self.rgb_targets():
-            hub_effect='off' if off else {'fixed':'fixed','rainbow':'spectrum-wave','breathing':'breathing'}.get(effect)
-            if hub_effect is None:
-                skipped+=1; results.append(dict(ok=True,pending=True,command='NZXT lighting',output='Skipped: no equivalent native effect. Lighting unchanged.'))
-            else:
-                r=self.action('apply',{'target':'sync','effect':hub_effect,'colors':[] if hub_effect in ('off','spectrum-wave') else [color],'speed':'normal'})
-                results.extend(r['results']); applied+=int(r['ok'])
-                if r['ok']: dashboard_rgb['nzxt']={'target':'sync','effect':hub_effect,'colors':[] if hub_effect in ('off','spectrum-wave') else [color],'speed':'normal'}
-                if r['ok'] and hub_effect=='spectrum-wave' and brightness not in (None,100): native_unscaled.append('NZXT lighting')
-        else:
-            skipped+=1; results.append(dict(ok=True,pending=True,command='NZXT lighting',output='Skipped: no initialized compatible RGB hub selected.'))
-        with self.external_lock:
-            devices=list(self.external.devices)
-            if not devices:
-                skipped+=1;failed=self.external.connection_status.startswith(('SDK unavailable','SDK request failed'));results.append(dict(ok=not failed,pending=not failed,command='OpenRGB lighting',output=('OpenRGB connection needs attention. '+self.external.connection_status if failed else 'Skipped: no scanned external RGB devices. Open Settings to start the approved backend.')))
-            elif any(d.get('nzxt') for d in devices):
-                skipped+=len(devices);results.append(dict(ok=False,command='OpenRGB lighting',output='Skipped: NZXT conflict detected.'))
-            else:
-                for d in devices:
-                    mode=master_sdk_mode(d,effect,off)
-                    if not d.get('usable') or not mode:
-                        skipped+=1; results.append(dict(ok=True,pending=True,command=d['name'],output='Skipped: selected effect unavailable; lighting unchanged.'));continue
-                    rr=self.external.action('external_apply',{'key':d['key'],'mode':mode['name'],'color':'000000' if off else color})
-                    results.extend(rr);applied+=int(all(x['ok'] for x in rr))
-                    if rr and all(x['ok'] for x in rr): dashboard_rgb['external'][d['key']]={'mode':mode['name'],'color':'000000' if off else color,'uses_color':bool(mode.get('color'))}
-                    if not off and not mode.get('color') and brightness not in (None,100) and all(x['ok'] for x in rr): native_unscaled.append(d['name'])
-        if brightness is not None and not rgb_only:
-            if self.kraken_initialized and self.selected.get('nzxt-kraken'):
-                r=self.action('lcd',{'mode':'brightness','value':brightness})
-                results.extend(r['results']); applied+=int(r['ok'])
-                if r['ok']: lcd_applied=brightness;dashboard_rgb['lcd_brightness']=brightness
-            else:
-                skipped+=1;results.append(dict(ok=True,pending=True,command='Kraken LCD brightness',output='Skipped: no initialized compatible Kraken selected.'))
-        ok=bool(applied) and all(r['ok'] for r in results)
-        if ok and preference is not None:
-            try:
-                from managed_rgb import ManagedRGB
-                ManagedRGB.atomic_json(self.master_path,preference)
-                self.master_lighting=preference
-            except OSError as e:
-                results.append(dict(ok=False,command='Save master lighting',output=str(e)))
-                ok=False
-        result=self.state()
-        result.update(ok=ok,results=results,sync_lcd_brightness=lcd_applied,sync_dashboard=dashboard_rgb,sync_summary=f'{applied} target(s) accepted; {skipped} skipped. '+('See Developer console for failures.' if not ok else 'Verify physical LEDs.')+(' Native effect brightness not adjustable: '+', '.join(native_unscaled)+'.' if native_unscaled else ''))
-        return result
+        with self.sync_lock:
+            return self.lights.apply(settings)
 
     def _action(self,action,settings=None):
         if action in ('startup','startup_preferences'):
@@ -766,6 +828,8 @@ class PortableController(Controller):
             result=self.state(); result.update(ok=all(r['ok'] for r in results),results=results); return result
         if action in ('lcd_repair_enable','lcd_repair_disable'):
             with self.lock:
+                if self._lcd_test:
+                    self._restore_lcd_test()
                 self.lcd_edit_id+=1
                 results=self.lcd_repair_action(action,settings or {})
                 if all(r['ok'] for r in results):

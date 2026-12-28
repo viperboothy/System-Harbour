@@ -1,3 +1,13 @@
+# System Harbour v1.9.0-beta.43 · prerelease
+
+Beta.40 passed 934 automated checks, beta.41 passed 960 and beta.42 passed 977. Follow-up testing covers interrupted lighting restoration, older rollback formats and cooling consent. See the repository development checklist for stage evidence.
+
+Before updating, save a recording, back up profiles, end tests and verify factory cooling. The privileged GPU helper has changed since beta.39. Permanent GPU authorisation requires a separate repair if retained. Stop if the driver or sensors cannot establish a safe state. See BETA_TESTING.md for hardware checks.
+
+GitHub digests, archive checks and demo launch probes do not provide independent publisher signatures. Review signing custody, distribution terms, dependencies and native hardware evidence before a release candidate. No stable release has been approved.
+
+## Earlier records
+
 # System Harbour v1.9.0-beta.39 — pre-RC readiness
 
 ## Beta.39 verification

@@ -168,16 +168,32 @@ class UpdateWorkflowTests(unittest.TestCase):
     def test_previous_beta_rollback_runs_demo_probe_retains_profile_and_saves_current(self):
         previous = self.make_snapshot()
         profile = self.config / 'game-profiles.json'
-        profile.write_bytes(b'profile data')
+        from game_profiles import default_profile
+        original=json.dumps(dict(profiles={'Default':default_profile()},games={},enabled=False)).encode()
+        profile.write_bytes(original)
         self.request('snapshots')
         self.assertTrue(self.rollback(previous)['restarting'])
         self.assertEqual(self.manager.finish(self.server, verify_launch=True), 'installed')
-        self.assertEqual(profile.read_bytes(), b'profile data')
+        self.assertEqual(profile.read_bytes(), original)
         self.assertIn(PREVIOUS, (self.app / 'cooler_adapters.py').read_text())
         recovery, = (p for p in previous.parent.iterdir() if p != previous)
         maintenance.validate(recovery)
         self.assertIn(app_updates.VERSION, (recovery / 'cooler_adapters.py').read_text())
         self.network.assert_not_called()
+
+    def test_rollback_refused_if_profiles_become_incompatible(self):
+        from game_profiles import default_profile
+        snapshot=self.make_snapshot()
+        self.request('snapshots')
+        profile=self.config/'game-profiles.json'
+        settings=default_profile()
+        settings['individualLighting']={'sdk:ram1':{'policy':'leave'}}
+        profile.write_text(json.dumps(dict(profiles={'Default':settings},games={},enabled=False)))
+        with self.assertRaisesRegex(ValueError,'individual lighting'):
+            self.rollback(snapshot)
+        self.assertFalse(self.request('snapshots')['snapshots'][0]['compatible'])
+        profile.write_text('{')
+        self.assertIn('unreadable',self.request('snapshots')['snapshots'][0]['warning'])
 
     def test_early_backend_failure_restores_original_files(self):
         self.write_version(PREVIOUS)

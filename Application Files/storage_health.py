@@ -248,6 +248,14 @@ def cached_smart(row, objects, now):
     return result
 
 
+def with_cached_result(direct, cached):
+    """Expose the failed direct check alongside independently sourced, dated evidence."""
+    if direct.get('state') != 'unknown' or not cached:
+        return direct
+    return {**cached, 'access_denied': bool(direct.get('access_denied')),
+            'direct_detail': direct.get('detail', 'Direct SMART status unavailable.')}
+
+
 def startup_snapshot(rows,tool):
     """One launch snapshot, no pkexec, no periodic probes or automatic ATA commands."""
     bus=trusted_system_tool('busctl')
@@ -260,7 +268,7 @@ def startup_snapshot(rows,tool):
             if direct['state']!='unknown':
                 out.append(direct);continue
             if cached:
-                out.append(cached);continue
+                out.append(with_cached_result(direct,cached));continue
             direct['detail']+=' · Automatic check did not request a password.'
             out.append(direct)
         elif cached:
@@ -288,11 +296,16 @@ def scan(demo=False, authorized_device=None, automatic=False):
             raise ValueError('Selected drive is no longer available; refresh storage health.')
         if automatic:
             return {'demo':False,'checked':time.time(),'available':bool(tool),'limited':len(rows)>MAX_DRIVES,'drives':startup_snapshot(rows,tool),'automatic':True}
-        results=[]
+        results=[]; objects=None
         for row in rows[:MAX_DRIVES]:
             result=check_drive(row,tool)
             if row['device']==authorized_device and result.get('access_denied'):
                 result=check_drive(row,tool,elevated=True)
+            if result.get('state')=='unknown' and result.get('access_denied') and row.get('kind') in ('NVMe','SATA/SCSI/USB'):
+                if objects is None:
+                    objects=bus_read(trusted_system_tool('busctl'),
+                                     ['/org/freedesktop/UDisks2','org.freedesktop.DBus.ObjectManager','GetManagedObjects']) or {}
+                result=with_cached_result(result,cached_smart(row,objects,time.time()))
             results.append(result)
         return {'demo':False,'checked':time.time(),'available':bool(tool),'limited':len(rows)>MAX_DRIVES,'drives':results}
     finally:

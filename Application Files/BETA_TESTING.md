@@ -1,3 +1,15 @@
+## v1.9.0-beta.43 · supervised checks still required
+
+Use an idle machine. Obtain the operator’s agreement before each visible change. Review target, expected output, countdown, cancellation and recovery first. Never alter a busy or remotely unattended cooling system.
+
+1. Back up profiles, record startup choices, end sessions and verify factory cooling. Check a clean Desktop Mode installation, the in-app upgrade, native window, administrator cancellation and optional helper repair.
+2. Check the selected NZXT port, each memory module and GPU light separately at 0%, a low level and full brightness. Confirm siblings stay unchanged. Test Cancel, Stop, timed restoration, Off, saving, restart and a disconnected target.
+3. Check both assigned games, overlap, exit, a crash, the tray and return to the desktop. Observe the real Kraken screen at every step. Repeat after cold boot, sleep, resume and a Gaming Mode transition. Verify both memory modules and a deliberate OpenRGB stop.
+4. Measure idle, minimised and gaming overhead with factory cooling active. Check CPU, GPU, coolant and fan readings. Separately supervise each approved idle-only fan test and independently confirm factory recovery before further use. Record failures and unsupported devices.
+5. Exercise backup import, rollback and removal on a disposable installation. Review helper revocation and retained files. Use DEVELOPMENT.md in the source repository for the master record.
+
+## Earlier results
+
 ## v1.9.0-beta.39 — release checklist
 
 This beta separates command acceptance from physical verification. Automated checks used fixtures, temporary installations and a demo controller. Use supervised testing on each target machine before relying on physical behaviour.

@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 from managed_rgb import ManagedRGB
 
-VERSION='1.9.0-beta.39'
+VERSION='1.9.0-beta.43'
 MAX_BACKUP=70*1024*1024
 
 
@@ -45,7 +45,8 @@ def validation_summary(data):
 
 def read_json(path,limit=MAX_BACKUP):
     if path.is_symlink() or path.stat().st_size>limit: raise ValueError('Invalid or oversized local file.')
-    return json.loads(path.read_text(encoding='utf-8'))
+    from game_profiles import unique_keys
+    return json.loads(path.read_text(encoding='utf-8'),object_pairs_hook=unique_keys)
 
 
 def history(config,demo):
@@ -75,7 +76,7 @@ def validate_backup(d,demo):
     from game_profiles import GameProfiles
     if not isinstance(d,dict) or set(d)!={'schema','demo','profiles','controls'} or d['schema']!=1 or d['demo'] is not demo: raise ValueError('Invalid backup or wrong simulation mode.')
     profiles=GameProfiles.validate(d['profiles']); profiles['enabled']=False
-    profiles['auto_display']=profiles['auto_brightness']=False
+    profiles['auto_static']=profiles['auto_display']=profiles['auto_brightness']=False
     return dict(schema=1,demo=demo,profiles=profiles,controls=clean_preferences(d['controls']))
 
 
@@ -104,14 +105,39 @@ def stage_backup(config,demo,d):
     return p
 
 
+def archive_original(path,demo):
+    """Make a private, byte-for-byte rescue copy outside the restore picker."""
+    from game_profiles import store_identity
+    before=store_identity(path)
+    if before is None: raise ValueError('Profile file no longer exists.')
+    fd,name=tempfile.mkstemp(prefix='original-profiles-',suffix='.json',dir=backup_folder(path.parent,demo))
+    try:
+        with os.fdopen(fd,'wb') as out,os.fdopen(os.open(path,os.O_RDONLY|os.O_NOFOLLOW),'rb') as source:
+            shutil.copyfileobj(source,out)
+            out.flush(); os.fsync(out.fileno())
+        if before!=store_identity(path): raise ValueError('Profile file changed during recovery.')
+    except BaseException:
+        Path(name).unlink(missing_ok=True)
+        raise
+    return Path(name)
+
+
 def apply_pending(config,demo):
     """Before loading controllers: validate all, back up previous files, roll back on error."""
     config=Path(config); p=config/(prefix(demo)+'pending-restore.json')
     if not p.exists(): return ''
     d=validate_backup(read_json(p),demo)
-    from game_profiles import default_profile
+    from game_profiles import default_profile, GameProfiles, store_identity
     paths={k:config/(prefix(demo)+name) for k,name in [('profiles','game-profiles.json'),('controls','controls.json')]}
-    old={k:read_json(path) if path.exists() else None for k,path in paths.items()}
+    old={'controls':read_json(paths['controls']) if paths['controls'].exists() else None,'profiles':None}
+    damaged=None
+    if store_identity(paths['profiles']) is not None:
+        try:
+            current=read_json(paths['profiles'])
+            GameProfiles.validate(current)
+            old['profiles']=current
+        except (ValueError,TypeError,KeyError,AttributeError,RecursionError):
+            damaged=archive_original(paths['profiles'],demo)
     previous=write_backup(config,demo,old['profiles'] or {'profiles':{'Default':default_profile()},'games':{},'applications':{},'desktop':'Default','enabled':False},old['controls'] or {})
     # Disable a previously configured local startup profile on restore, too.
     startup=config/(prefix(demo)+'startup-profile.json')
@@ -125,29 +151,35 @@ def apply_pending(config,demo):
         p.unlink()
     except OSError:
         for path,value in [(paths[k],v) for k,v in old.items()]+[(startup,old_start),(gpu_start,old_gpu_start)]:
-            if value is None: path.unlink(missing_ok=True)
+            if damaged and path==paths['profiles']:
+                os.replace(damaged,path)
+            elif value is None: path.unlink(missing_ok=True)
             else: ManagedRGB.atomic_json(path,value)
         raise
-    return 'Backup restored; previous configuration saved to '+str(previous)+'. Automation and approvals require reconfiguration.'
+    return 'Backup restored. Previous configuration saved to '+str(previous)+'. '+('Damaged profiles retained as '+damaged.name+'. ' if damaged else '')+'Automation and approvals require reconfiguration.'
 
 
 def startup_settings(config,demo):
     try:
         d=read_json(Path(config)/(prefix(demo)+'startup-profile.json'),4096)
-        if type(d.get('enabled')) is bool and isinstance(d.get('name'),str) and 0<len(d['name'])<=60: return {'enabled':d['enabled'],'name':d['name']}
+        if type(d.get('enabled')) is bool and isinstance(d.get('name'),str) and 0<len(d['name'])<=60:
+            return {'enabled':d['enabled'],'name':d['name'],**({'desktop':True} if d.get('desktop') is True else {})}
     except (OSError,ValueError,AttributeError): pass
     return {'enabled':False,'name':'Default'}
 
 
 def save_startup(config,demo,d,profiles):
-    if not isinstance(d,dict) or set(d)!={'enabled','name'} or type(d['enabled']) is not bool or not isinstance(d['name'],str) or d['name'] not in profiles: raise ValueError('Choose a saved profile.')
+    if (not isinstance(d,dict) or set(d) not in ({'enabled','name'},{'enabled','name','desktop'})
+            or type(d.get('desktop',False)) is not bool or type(d['enabled']) is not bool
+            or not isinstance(d['name'],str) or d['name'] not in profiles):
+        raise ValueError('Choose a saved profile.')
     ManagedRGB.atomic_json(Path(config)/(prefix(demo)+'startup-profile.json'),d); return d
 
 
 def startup_lighting(server):
     """Resolve the startup preference exactly once after hardware preparation.
 
-    Lighting is RGB-only. Cooling is a dashboard selection, never a fan write.
+    Lighting follows the explicit LCD options. Cooling is only a dashboard selection.
     A startup selection occupies the initial desktop state; detected games or
     schedules may then switch normally and return to the configured desktop.
     """
@@ -156,13 +188,16 @@ def startup_lighting(server):
         if getattr(server,'startup_lighting_attempted',False):
             return {**getattr(server,'startup_profile_result',{'message':'Startup profile already checked.','selected':False}),'state':p.state()}
         d=startup_settings(c.config,c.demo)
+        if d.get('desktop'): d['name']=p.data['desktop']
         if not (getattr(c,'startup_done',False) and getattr(c,'external_startup_done',False)):
             # Do not consume the one-time attempt when the hardware is not ready.
             return {'message':'Waiting for hardware startup before loading the startup profile.','pending':True,'selected':False}
         server.startup_lighting_attempted=True
         outcome={'message':'Startup profile disabled.','selected':False}
         try:
-            if d['enabled']:
+            if p.recovery:
+                outcome={'message':p.status,'selected':False,'ok':False}
+            elif d['enabled']:
                 if d['name'] not in p.state()['profiles']:
                     outcome={'message':'Saved startup profile no longer exists. Choose another in Settings.','selected':False,'ok':False}
                 else:
@@ -182,6 +217,9 @@ def startup_lighting(server):
                     with p.lock:
                         if p.data['enabled']:
                             p.last='desktop'; p.candidate=None; p.samples=0
+                            if d['name']!=p.data['desktop']:
+                                p.status+=' Startup overrides '+p.data['desktop']+' until a game, application or schedule takes over.'
+                                outcome['message']=p.status
             server.startup_profile_result=outcome
             return {**outcome,'state':p.state()}
         finally:
@@ -272,6 +310,8 @@ class StartupGPU:
 
     def profile(self):
         start=startup_settings(self.c.config,self.c.demo); state=self.p.state()
+        if state.get('recovery'): raise ValueError('Recover profiles before enabling startup GPU cooling.')
+        if start.get('desktop'): start['name']=state['desktop']
         if not start['enabled'] or start['name'] not in state['profiles']:
             raise ValueError('Choose and enable a startup profile first.')
         return start['name'],state['profiles'][start['name']]
@@ -360,6 +400,8 @@ class StartupGPU:
                     # Use only the already installed fixed root helper. It independently
                     # revalidates curve, conflicts, recovery, and the 40-second response.
                     # The "permanent" sentinel refuses to fall back to a password prompt.
+                    from cooling_tools import mark_recovery
+                    mark_recovery(self.c.config,identity['pci'],'systemwide_start',automatic=True)
                     result=gpu.session_request('permanent',None,json.dumps({'operation':'systemwide_start','pci':identity['pci'],'points':spec,'stop_lact':allow_lact}))
                     if not result.get('ok') or not result.get('systemwide'):
                         raise ValueError(result.get('message','Background GPU service did not launch.'))

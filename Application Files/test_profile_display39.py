@@ -142,6 +142,7 @@ class ScreenSwitchingTests(unittest.TestCase):
 
     def test_cancel_on_edit_selection_disable_or_competing_game(self):
         for event in ('edit','manual','capture','disable','device'):
+            self.config(enabled=False)  # Saving an unchanged profile no longer resets detection.
             self.config(enabled=True)
             self.c.run.reset_mock()
             self.c.kraken_initialized=False
@@ -161,6 +162,7 @@ class ScreenSwitchingTests(unittest.TestCase):
 
     def test_transient_overlap_or_new_candidate_pauses_then_resumes_pending_screen_only(self):
         for transient in (['456'],['123','456']):
+            self.config(enabled=False)
             self.config(enabled=True)
             self.c.run.reset_mock()
             self.c.kraken_initialized=False

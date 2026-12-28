@@ -1,4 +1,5 @@
 """Optional OpenRGB SDK integration. No local bus access or privileged commands."""
+from copy import copy
 import hashlib
 import json
 import re
@@ -11,6 +12,13 @@ GPU_NATIVE_EFFECTS={'rainbow','rainbow wave','runway','spectrum cycle','spectrum
                     'color cycle','colour cycle','color shift','colour shift','breathing',
                     'pulse','pulsing','wave','chase','flash','flashing','strobe'}
 
+def native_brightness(mode):
+    # openrgb-python only populates these three fields when the mode and
+    # negotiated protocol support brightness. Some hardware reverses the range.
+    lo,hi,value=(getattr(mode,k,None) for k in ('brightness_min','brightness_max','brightness'))
+    return (all(type(n) is int and 0<=n<=0xffffffff for n in (lo,hi,value))
+            and lo!=hi and min(lo,hi)<=value<=max(lo,hi))
+
 def describe(d):
     m=d.metadata
     identity=[str(d.name),str(d.type.name),str(getattr(m,'vendor','')),str(getattr(m,'location','')),str(getattr(m,'serial','')),str(getattr(m,'description',''))]
@@ -20,10 +28,11 @@ def describe(d):
     for mode in d.modes:
         n=mode.name.casefold().strip(); cm=getattr(mode.color_mode,'name','')
         reported.append({'name':mode.name,'color_mode':cm})
+        level={'brightness':True} if n!='off' and native_brightness(mode) else {}
         if n=='off' or (n in ('static','direct','breathing','solid','fixed','custom','steady','constant','static color','static colour') and cm in ('PER_LED','MODE_SPECIFIC') and (cm!='PER_LED' or len(d.leds)>0)):
-            modes.append({'name':mode.name,'color':n!='off'})
+            modes.append({'name':mode.name,'color':n!='off',**level})
         elif identity[1].upper() in ('GPU','DRAM','RAM','MEMORY','MOTHERBOARD') and n in GPU_NATIVE_EFFECTS and cm=='NONE':
-            modes.append({'name':mode.name,'color':False})
+            modes.append({'name':mode.name,'color':False,**level})
     return {'key':key,'name':identity[0],'type':identity[1],'location':identity[3],'nzxt':nzxt,'modes':modes,'reported_modes':reported,'led_count':len(d.leds),'usable':not nzxt and bool(modes)}
 
 
@@ -60,7 +69,14 @@ def operate(client, req, color_class):
     if not mode: raise ValueError('Unsupported lighting mode. Rescan.')
     hexcolor=req.get('color','')
     if mode['color'] and not re.fullmatch(r'[0-9a-fA-F]{6}',hexcolor): raise ValueError('Invalid colour')
-    d.set_mode(mode['name'],save=False)
+    choice=mode['name']
+    if 'brightness' in req:
+        level=req['brightness']
+        if not mode.get('brightness') or type(level) is not int or not 1<=level<=100:
+            raise ValueError('Native brightness unavailable or outside the supported range.')
+        choice=copy(next(m for m in d.modes if m.name==mode['name']))
+        choice.brightness=round(choice.brightness_min+(choice.brightness_max-choice.brightness_min)*level/100)
+    d.set_mode(choice,save=False)
     if mode['color']: d.set_color(color_class(*(int(hexcolor[i:i+2],16) for i in (0,2,4))))
     return {'devices':inventory(devices),'message':'Lighting request sent to '+r['name']+'. Verify the physical LEDs.'}
 

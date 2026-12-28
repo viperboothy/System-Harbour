@@ -14,7 +14,7 @@ ROOT=Path(__file__).parent
 
 class PermanentAuthorisationTests(unittest.TestCase):
     def test_uninstalled_is_normal_approval(self):
-        with tempfile.TemporaryDirectory() as d, patch.object(gpu,'PERMANENT_HELPER',Path(d)/'gpu.py'),patch.object(gpu,'PERMANENT_SOCKET',Path(d)/'gpu.sock'):
+        with tempfile.TemporaryDirectory() as d, patch.object(gpu,'PERMANENT_HELPER',Path(d)/'gpu.py'),patch.object(gpu,'PERMANENT_SOCKET',Path(d)/'gpu.sock'),patch.object(gpu,'PERMANENT_UNIT',Path(d)/'unit'),patch.object(gpu,'PERMANENT_SERVICE_UNIT',Path(d)/'service'):
             self.assertEqual(gpu.permanent_state(),'not_installed')
             self.assertFalse(gpu.permanent_available())
 

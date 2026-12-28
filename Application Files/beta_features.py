@@ -87,6 +87,9 @@ def apply_lighting_targets(controller, targets, colour):
     """Revalidate exact target descriptors; never fall back to system-wide lighting."""
     from controller import build_command
     with controller.sync_lock:
+        # A temperature session supersedes stale profile and temporary commands.
+        if getattr(controller,'lights',None):
+            controller.lights.reset()
         available=lighting_targets(controller)
         if any(available.get(t['id'])!=t for t in targets): return False
         for t in targets:
@@ -174,3 +177,362 @@ class ThermalLighting:
                 if not result: return self.stop('Lighting command failed; session stopped. Some selected lights may already have changed.')
                 r['colour']=colour; self.status='Colour requests accepted; verify physical LEDs. No cooling changes.'
             return self.state()
+
+
+# Ordinary profile lighting shares the same exact controller names, port numbers
+# and SDK identity hashes as temperature lighting. None of these are array indices.
+def validate_devices(rows):
+    from controller import build_command, integer
+    if not isinstance(rows, dict) or len(rows)>64:
+        raise ValueError('Choose up to 64 individual lighting targets.')
+    out={}
+    for key,row in rows.items():
+        if (not isinstance(key,str) or not re.fullmatch(r'nzxt:[^\x00-\x1f\x7f]{1,200}:led[1-4]|sdk:[A-Za-z0-9._-]{1,128}',key)
+                or not isinstance(row,dict) or row.get('policy') not in ('follow','custom','leave')):
+            raise ValueError('Invalid individual lighting choice.')
+        label=row.get('label','')
+        if not isinstance(label,str) or len(label)>48 or any(ord(c)<32 or ord(c)==127 for c in label):
+            raise ValueError('Use a short, single-line lighting label.')
+        fields={'policy','label'}
+        # A follow/leave rule can retain a custom preset for later use.
+        if row.get('policy')=='custom' or set(row)-fields:
+            fields.add('brightness')
+            integer(row.get('brightness'),0,100,'Individual brightness')
+            if key.startswith('nzxt:'):
+                fields.update(('effect','colors','speed'))
+                build_command({**row,'target':key.rsplit(':',1)[1]})
+            else:
+                fields.update(('mode','color'))
+                if (not isinstance(row.get('mode'),str) or not re.fullmatch(r'[^\x00-\x1f\x7f]{1,80}',row['mode'])
+                        or not isinstance(row.get('color'),str) or not re.fullmatch(r'[a-fA-F0-9]{6}',row['color'])):
+                    raise ValueError('Invalid device effect or colour.')
+        if set(row)-fields:
+            raise ValueError('Unexpected individual lighting field.')
+        out[key]=dict(row)
+    return out
+
+
+def scaled_colour(colour,level):
+    return ''.join(f'{(int(colour[i:i+2],16)*level+50)//100:02x}' for i in (0,2,4))
+
+
+def lighting_report(targets):
+    counts={s:sum(t['state']==s for t in targets) for s in ('accepted','skipped','failed')}
+    state=('partial' if counts['skipped'] or counts['failed'] else 'accepted') if counts['accepted'] else ('failed' if counts['failed'] else 'skipped')
+    return {**counts,'state':state,'targets':targets}
+
+
+class DeviceLighting:
+    """Serialised RGB commands. Undo/temporary off use session evidence only.
+
+    Profile overrides store original colours. Only final wire commands enter the
+    session journal. Never guess a device's previous setting from a saved draft.
+    """
+    def __init__(self,controller):
+        self.c=controller
+        self.last={}
+        self.undo={}
+        self.dark={}
+        self.failed={}
+        self.applying=False
+        self.generation=0
+        self.resume_commands={}
+        self.identify_job=None
+        self.identify_result={'active':False,'ok':True,'message':'No lighting test running.'}
+
+    def invalidate(self):
+        self.finish_identify()
+        self.generation+=1
+        self.resume_commands={}
+
+    def reset(self):
+        self.invalidate()
+        self.last.clear()
+        self.undo.clear()
+        self.dark.clear()
+        self.failed.clear()
+
+    def _keys(self):
+        c=self.c
+        name=c.selected.get('nzxt-rgb')
+        with c.lock:
+            ports=['nzxt:'+name+':'+ch for ch in c.rgb_targets() if ch!='sync'] if name and c.initialized else []
+        with c.external_lock:
+            keys=['sdk:'+d['key'] for d in c.external.devices if d.get('key') and d.get('usable') and not d.get('nzxt')]
+        return ports+keys
+
+    def _plan(self,master,rows):
+        """Resolve against the inventory. Revalidate inside the lock before each write."""
+        from portable import master_sdk_mode, rgb_effects
+        c=self.c
+        with c.external_lock:
+            devices=list(c.external.devices)
+        conflict=any(d.get('nzxt') for d in devices)
+        name=c.selected.get('nzxt-rgb')
+        if rows is None:
+            # Backwards-compatible master profiles address the whole selected hub.
+            keys=['nzxt:'+(name or '')+':sync']+['sdk:'+d.get('key','') for d in devices]
+            if not devices: keys.append('sdk:')
+        else:
+            # Only explicitly enrolled devices. A newly connected or unmatched
+            # device must not inherit settings from another port or DIMM.
+            keys=list(rows)
+        category_count={}
+        for index,key in enumerate(dict.fromkeys(keys),1):
+            row=(rows or {}).get(key,{'policy':'follow'})
+            hub=key.startswith('nzxt:')
+            channel=key.rsplit(':',1)[-1]
+            label=('NZXT hub' if channel=='sync' else 'Port '+channel[-1]) if hub else 'RGB device '+str(index)
+            if row['policy']=='leave':
+                yield key,label,None,'Excluded by choice.'
+                continue
+            custom=row['policy']=='custom'
+            level=row['brightness'] if custom else master.get('brightness',100)
+            off=level==0 or (not custom and master.get('off',False))
+            if hub:
+                if not c.initialized or not name or key!='nzxt:'+name+':'+channel or channel not in c.rgb_targets():
+                    yield key,label,None,'Matching initialised lighting controller unavailable.'
+                    continue
+                effect='off' if off else row['effect'] if custom else {'fixed':'fixed','rainbow':'spectrum-wave','breathing':'breathing'}.get(master['effect'])
+                if effect not in rgb_effects(name):
+                    yield key,label,None,'Unsupported effect.'
+                    continue
+                colours=[] if effect in ('off','spectrum-wave') else row['colors'] if custom else [master['color']]
+                cmd={'target':channel,'effect':effect,'colors':[scaled_colour(col,level) for col in colours],
+                     'speed':row.get('speed','normal') if custom else 'normal'}
+                unscaled=effect=='spectrum-wave' and level!=100
+            else:
+                matches=[d for d in devices if d.get('key')==key[4:] and d.get('usable')]
+                if conflict:
+                    yield key,label,None,'Conflicting NZXT detector in OpenRGB.'
+                    continue
+                if len(matches)!=1 or not key[4:]:
+                    yield key,label,None,'No unique matching device. Check RGB setup.'
+                    continue
+                d=matches[0]
+                kind=str(d.get('type','')).upper()
+                family='Memory module' if kind in ('DRAM','RAM','MEMORY') else 'Graphics card' if kind=='GPU' else 'Motherboard' if kind=='MOTHERBOARD' else 'External light'
+                category_count[family]=category_count.get(family,0)+1
+                label=family+' '+str(category_count[family])
+                mode=(next((m for m in d['modes'] if m.get('name')==row['mode']),None) if custom and not off
+                      else master_sdk_mode(d,master['effect'],off))
+                if not mode:
+                    yield key,label,None,'Unsupported effect.'
+                    continue
+                colour='000000' if off else row['color'] if custom else master['color']
+                native=bool(mode.get('brightness') and not off and mode['name'].lower()!='off')
+                cmd={'key':d['key'],'mode':mode['name'],'color':colour if native else scaled_colour(colour,level)}
+                if native: cmd['brightness']=level
+                unscaled=not off and not native and not mode.get('color') and mode['name'].lower()!='off' and level!=100
+            yield key,label,cmd,'Native effect brightness not adjustable.' if unscaled else ''
+
+    def _send(self,key,cmd,save):
+        from controller import build_command
+        from portable import rgb_effects
+        c=self.c
+        if key.startswith('nzxt:'):
+            name=c.selected.get('nzxt-rgb')
+            if (not c.initialized or not name or key!='nzxt:'+name+':'+cmd['target']
+                    or cmd['target'] not in c.rgb_targets() or cmd['effect'] not in rgb_effects(name)):
+                raise ValueError('Controller changed.')
+            if save:
+                return c.action('apply',cmd)['results']
+            with c.lock:
+                return [c.run(build_command(cmd))]
+        with c.external_lock:
+            devices=c.external.devices
+            if (key!='sdk:'+cmd['key'] or any(d.get('nzxt') for d in devices)
+                    or sum(d.get('key')==cmd['key'] and d.get('usable',False) for d in devices)!=1):
+                raise ValueError('RGB device changed.')
+            return c.external.action('external_apply',cmd)
+
+    def _batch(self,plan,*,save=False,temporary=False):
+        results=[]; targets=[]; previous={}; changed={}; failed={}
+        dashboard={'nzxt':None,'ports':{},'external':{},'lcd_brightness':None}
+        self.invalidate()
+        self.applying=True
+        try:
+            for key,label,cmd,reason in plan:
+                if cmd is None:
+                    state='failed' if reason.startswith('Conflicting') else 'skipped'
+                    results.append(dict(ok=state!='failed',pending=state=='skipped',command=label,output=reason))
+                else:
+                    try:
+                        status=self._send(key,cmd,save)
+                    except (ValueError,OSError,RuntimeError):
+                        status=[dict(ok=False,command=label,output='Device unavailable or changed. Check the selected lighting device.')]
+                    results.extend(status)
+                    if not status or not all(s.get('ok') for s in status):
+                        state='failed'; reason='Command failed. Check connection and retry.'
+                        failed[key]=cmd
+                        # A partial SDK write or transport timeout can change
+                        # the lights before reporting failure. A hub-wide
+                        # command may have reached any port on this hub.
+                        if cmd.get('target')=='sync':
+                            for port in tuple(self.last):
+                                if port.startswith(key.removesuffix('sync')):
+                                    self.last.pop(port)
+                        else:
+                            self.last.pop(key,None)
+                    else:
+                        state='accepted'
+                        if 'target' in cmd:
+                            if cmd['target']=='sync':
+                                dashboard['nzxt']=cmd
+                                for port in self.c.rgb_targets():
+                                    if port!='sync': changed[key[:-4]+port]={**cmd,'target':port}
+                            else:
+                                dashboard['ports'][cmd['target']]=cmd
+                                changed[key]=cmd
+                        else:
+                            d=next((d for d in self.c.external.devices if d.get('key')==cmd['key']),{})
+                            dashboard['external'][cmd['key']]={**cmd,'uses_color':any(m['name']==cmd['mode'] and m.get('color') for m in d.get('modes',[]))}
+                            changed[key]=cmd
+                targets.append(dict(target=label,state=state,reason=reason or 'Command accepted. Check physical lighting.'))
+        finally:
+            self.applying=False
+        for key,cmd in changed.items():
+            if key in self.last: previous[key]=self.last[key]
+            self.last[key]=cmd
+            self.dark.pop(key,None)
+        if not temporary:
+            self.resume_commands=changed
+            self.failed=failed
+            self.undo=previous
+        return results,targets,dashboard,previous
+
+    def _result(self,results,targets,dashboard):
+        report=lighting_report(targets)
+        n=report['accepted']
+        ok=bool(n) and not report['failed'] and all(r.get('ok') for r in results)
+        summary=f"{n} target(s) accepted, {report['skipped']} skipped, {report['failed']} failed. "
+        summary+='Verify physical LEDs.' if ok else 'Review lighting details and diagnostics.'
+        if any('brightness not adjustable' in t['reason'] for t in targets):
+            summary+=' Native effect brightness not adjustable.'
+        return {**self.c.state(),'ok':ok,'results':results,'sync_dashboard':dashboard,'sync_summary':summary,
+                'sync_lcd_brightness':dashboard['lcd_brightness'],'lighting_report':report,
+                'lighting_generation':self.generation,'can_undo_lighting':bool(self.undo),'can_restore_lighting':bool(self.dark),'can_retry_lighting':bool(self.failed)}
+
+    def apply(self,settings,selected=False):
+        from game_profiles import lighting
+        from managed_rgb import ManagedRGB
+        c=self.c
+        master=lighting({'brightness':100,'effect':'fixed','off':False,**settings})
+        if type(settings.get('rgb_only',False)) is not bool:
+            raise ValueError('Invalid RGB-only setting.')
+        devices=validate_devices(settings['individualLighting']) if 'individualLighting' in settings else None
+        if selected and not devices:
+            raise ValueError('Choose a lighting device.')
+        plan=list(self._plan(master,devices))
+        results,targets,dashboard,_=self._batch(plan,save=True)
+        level=0 if master['off'] else master['brightness']
+        if not selected and not settings.get('rgb_only') and 'brightness' in settings:
+            # Legacy API clients can still explicitly link a master command to the LCD.
+            state='skipped'
+            if c.kraken_initialized and c.selected.get('nzxt-kraken'):
+                r=c.action('lcd',{'mode':'brightness','value':level})
+                results.extend(r['results'])
+                state='accepted' if r['ok'] else 'failed'
+                if r['ok']: dashboard['lcd_brightness']=level
+            targets.append(dict(target='Kraken LCD',state=state,reason='Check the display separately.'))
+        if (not selected and 'brightness' in settings and any(t['state']=='accepted' for t in targets)
+                and all(r.get('ok') for r in results)):
+            preference={'color':master['color'].lower(),'brightness':master['brightness'],'off':level==0}
+            if master['effect']!='fixed': preference['effect']=master['effect']
+            try:
+                ManagedRGB.atomic_json(c.master_path,preference)
+                c.master_lighting=preference
+            except OSError:
+                results.append(dict(ok=False,command='Save master lighting',output='Could not save the lighting preference.'))
+        return self._result(results,targets,dashboard)
+
+    def replay(self,op):
+        if op=='lighting_off':
+            # Leave unknown and unavailable devices alone. A second click must
+            # never turn an existing restore point into a saved Off state.
+            rows={k:{'policy':'follow'} for k in self._keys() if k in self.last and k not in self.dark}
+            if not rows: raise ValueError('Apply lighting first or restore the temporary blackout. No known lighting to change.')
+            plan=self._plan({'color':'000000','effect':'fixed','off':True},rows)
+            result,targets,dashboard,previous=self._batch(list(plan),temporary=True)
+            self.dark.update(previous)
+            self.failed.clear(); self.undo.clear()
+        else:
+            source={'lighting_restore':self.dark,'lighting_retry':self.failed,'lighting_undo':self.undo}[op]
+            if not source: raise ValueError('No matching lighting operation to replay.')
+            plan=[(key,'RGB target '+str(i),cmd,'') for i,(key,cmd) in enumerate(source.items(),1)]
+            result,targets,dashboard,_=self._batch(plan,save=op=='lighting_retry',temporary=op=='lighting_restore')
+            if op=='lighting_undo': self.undo.clear()
+        return self._result(result,targets,dashboard)
+
+
+    def resume(self,expected_generation):
+        # One replay per wake event. Only previously accepted exact identities
+        # are eligible. A newer manual action or a rescan invalidates the ticket.
+        with self.c.sync_lock:
+            if (type(expected_generation) is not int or expected_generation!=self.generation
+                    or not self.resume_commands or self.identify_job):
+                return None
+            plan=[(key,'RGB target '+str(i),cmd,'') for i,(key,cmd) in enumerate(self.resume_commands.items(),1)]
+            result,targets,dashboard,_=self._batch(plan)
+            return self._result(result,targets,dashboard)
+
+    def identify_targets(self):
+        with self.c.sync_lock:
+            return [{'id':key,'label':t['label'],'generation':self.generation} for key,t in lighting_targets(self.c).items()
+                    if key in self.last and key not in self.dark]
+
+    def identify(self,settings):
+        with self.c.sync_lock:
+            if not isinstance(settings,dict) or set(settings)!={'confirmed','id','generation'}:
+                raise ValueError('Review the lighting test and selected target first.')
+            key=settings.get('id')
+            if settings.get('confirmed') is not True:
+                raise ValueError('Confirm the three-second lighting test first.')
+            if self.identify_job:
+                raise ValueError('Finish the current lighting test first.')
+            if type(settings.get('generation')) is not int or settings['generation']!=self.generation:
+                raise ValueError('Lighting changed. Review the test again before continuing.')
+            if not isinstance(key,str) or key not in self.last or key in self.dark:
+                raise ValueError('Apply lighting to this device first so it can be restored.')
+            t=lighting_targets(self.c).get(key)
+            if not t:
+                raise ValueError('The selected device is unavailable. Check individual lighting.')
+            self.invalidate()
+            # A moderate, steady cyan colour, with no animation or strobing.
+            cmd=({'target':t['channel'],'effect':'fixed','colors':['008080'],'speed':'normal'}
+                 if t['kind']=='nzxt' else {'key':t['key'],'mode':t['mode'],'color':'008080'})
+            if t['kind']=='sdk':
+                d=next((d for d in self.c.external.devices if d['key']==t['key']),{})
+                if any(m.get('brightness') and m['name']==t['mode'] for m in d.get('modes',[])):
+                    cmd.update(color='00ffff',brightness=50)
+            timer=threading.Timer(3,self.finish_identify,args=(self.generation,))
+            timer.daemon=True
+            self.identify_job=(key,self.last[key],timer)
+            try:
+                result=self._send(key,cmd,False)
+                if not result or not all(r.get('ok') for r in result):
+                    raise ValueError('Lighting request not accepted.')
+                self.identify_result={'active':True,'ok':True,'message':'Steady cyan requested for three seconds. Check the selected light.'}
+                timer.start()
+                return dict(self.identify_result)
+            except (ValueError,OSError,RuntimeError):
+                final=self.finish_identify()
+                self.identify_result={**final,'ok':False,'message':'Test command failed. '+final['message']}
+                return dict(self.identify_result)
+
+    def finish_identify(self,generation=None):
+        with self.c.sync_lock:
+            if self.identify_job and (generation is None or generation==self.generation):
+                key,previous,timer=self.identify_job
+                self.identify_job=None
+                timer.cancel()
+                try:
+                    result=self._send(key,previous,False)
+                    ok=bool(result) and all(r.get('ok') for r in result)
+                except (ValueError,OSError,RuntimeError):
+                    ok=False
+                if not ok: self.last.pop(key,None)
+                detail=('Restore command accepted. Check the physical light.' if ok else
+                        'Restore failed. Check the connection and reapply the previous lighting manually.')
+                self.identify_result={'active':False,'ok':ok,'message':detail}
+            return dict(self.identify_result)

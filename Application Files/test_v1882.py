@@ -70,7 +70,8 @@ class CoolingTools(TestCase):
         with patch('controller.cpu_temperature',return_value={'temperature':55}):
             j=b.start({'confirmed':True,'mode':'combined','floor':40});self.assertTrue(j['active']);self.assertEqual(j['floor'],52)
             j=b.stop();self.assertFalse(j['active']);self.assertIn('Full-speed recovery requested',j['message'])
-        self.assertEqual(c.run.call_args.args[0],['set','fan','speed','100'])
+        self.assertEqual(c.run.call_args_list[-2].args[0],['set','fan','speed','100'])
+        self.assertEqual(c.run.call_args.args[0],['status'])
     def test_cpu_sensor_failure_no_initial_write(self):
         c=c_fake(RAD);b=RadiatorBoost(c)
         with patch('controller.cpu_temperature',return_value=None):
@@ -80,7 +81,9 @@ class CoolingTools(TestCase):
         c=c_fake(RAD);b=RadiatorBoost(c);b.floor=50;b.active=True
         b.stop_event=Mock();b.stop_event.wait.return_value=False
         with patch('controller.cpu_temperature',return_value=None): b._loop('cpu',40)
-        self.assertFalse(b.active);self.assertIn('Full-speed recovery requested',b.message);self.assertEqual(c.run.call_args.args[0],['set','fan','speed','100'])
+        self.assertFalse(b.active);self.assertIn('Full-speed recovery requested',b.message)
+        self.assertEqual(c.run.call_args_list[-2].args[0],['set','fan','speed','100'])
+        self.assertEqual(c.run.call_args.args[0],['status'])
     def test_active_boost_blocks_manual_cooling(self):
         with TemporaryDirectory() as d:
             c=PortableController(config=d,demo=True);c.radiator_boost.active=True

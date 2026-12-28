@@ -21,6 +21,16 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = Path(__file__).resolve().parent
 CONFIG = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config')) / 'nzxt-rgb-controller'
+# A partial install must never start live controllers. The isolated startup probe
+# runs in demo mode while the marker is present and cannot issue device commands.
+if __name__ == '__main__' and '--demo' not in sys.argv:
+    _pending = ROOT / '.system-harbour-update-pending'
+    if _pending.exists() or _pending.is_symlink():
+        _warning = ('System Harbour was interrupted during an update. Check factory cooling and '
+                    'reinstall from a trusted SteamOS ZIP or use the maintenance recovery command.')
+        if shutil.which('kdialog'):
+            subprocess.run(['kdialog','--error',_warning],check=False)
+        raise SystemExit(_warning)
 TARGETS = ('sync', 'led1', 'led2', 'led3', 'led4')
 SPEEDS = ('slowest', 'slower', 'normal', 'faster', 'fastest')
 # min and max colour count; whether speed is supported by the supplied syntax.
@@ -323,7 +333,7 @@ class Controller:
             channel=settings['channel']
             if duty<40:
                 def readings(r):
-                    return {int(n):int(v) for n,v in re.findall(r'(?im)^\s*Fan\s*(\d+)\s+speed\s*:?\s*(\d+)\s*rpm\b',r['output'])} if r['ok'] else {}
+                    return {int(n):int(v) for n,v in re.findall(r'(?im)^[\s├└─│]*Fan\s*(\d+)\s+speed\s*:?\s*(\d+)\s*rpm\b',r['output'])} if r['ok'] else {}
                 pre=self.run(['status'],device);results.append(pre);before=readings(pre)
                 # Require readable spinning fans on each selected output; empty headers
                 # are not distinguishable from stopped fans in a sync request.
@@ -377,8 +387,12 @@ class Controller:
             record(False,str(e)); return
         # Radiator test retains a device-side temperature ramp even if the app dies.
         # Case test never requests below 40%, and only touches populated outputs.
+        from cooling_tools import fan_pause, safety_clock
+        cancel=getattr(getattr(self,'fan_tests',None),'cancel',None)
         touched=[]
         try:
+            last=safety_clock()
+            if cancel is not None and cancel.is_set(): raise ValueError('Test cancelled.')
             if radiator:
                 touched.append('fan')
                 points=cooling_curve({'mode':'normal','duty':duty})
@@ -386,12 +400,17 @@ class Controller:
                 if not r['ok']: raise ValueError('Test curve rejected.')
             else:
                 for n in channels:
+                    if cancel is not None and cancel.is_set(): raise ValueError('Test cancelled.')
+                    if safety_clock()-last>=12: raise ValueError('Fan monitoring interrupted.')
                     ch='fan'+str(n); touched.append(ch)
                     r=self.run(['set',ch,'speed',str(duty)],device);results.append(r)
                     if not r['ok']: raise ValueError('Test duty rejected.')
             for _ in range(3):
-                time.sleep(3)
+                fan_pause(3,cancel,time.sleep)
                 raw=status()
+                now=safety_clock()
+                if now-last>=12: raise ValueError('Fan monitoring interrupted.')
+                last=now
                 if radiator:
                     t=parse_telemetry(raw)
                     if not (0<t.get('liquid',999)<35 and t.get('pump',0)>0 and t.get('fan',0)>0): raise ValueError('Radiator temperature, pump or fan response unsafe/unavailable.')
@@ -403,11 +422,17 @@ class Controller:
             # Use a known conservative recovery rather than guessing an old hardware duty.
             # Never write pump or lighting outputs.
             for ch in touched:
-                r=self.run(['set',ch,'speed','100'],device);results.append(r)
+                try: r=self.run(['set',ch,'speed','100'],device)
+                except (ValueError,OSError) as e:
+                    r={'ok':False,'command':'Recovery','output':str(e)}
+                results.append(r)
                 if not r['ok']: record(False,'Full-speed recovery failed; verify cooling immediately.')
                 if radiator: self.cooling={'mode':'full','points':[(0,100),(59,100)]} if r['ok'] else None
             if touched:
-                r=self.run(['status'],device);results.append(r)
+                try: r=self.run(['status'],device)
+                except (ValueError,OSError) as e:
+                    r={'ok':False,'command':'Recovery status','output':str(e)}
+                results.append(r)
                 if radiator: self.telemetry=parse_telemetry(r['output']) if r['ok'] else {}
                 good=r['ok'] and (self.telemetry.get('fan',0)>0 and self.telemetry.get('pump',0)>0 if radiator else all(case_rpm(r['output']).get(int(ch[-1]),0)>0 for ch in touched))
                 record(bool(good),'Full-speed recovery requested; '+('nonzero RPM reported. Verify physical cooling.' if good else 'recovery RPM not verified. Check fans immediately.'))
@@ -493,7 +518,7 @@ class LiveMonitor:
 
     def snapshot(self):
         with self.guard:
-            if self.sampled_at is None or monitoring_clock()-self.sampled_at>max(8,3*self.interval):
+            if self.sampled_at is None or not 0<=monitoring_clock()-self.sampled_at<=max(8,3*self.interval):
                 return {'busy':True,'stale':True}
             return self.result
 
@@ -503,12 +528,14 @@ class LiveMonitor:
             with self.guard: enabled,generation=self.enabled,self.generation
             if enabled and self.controller.startup_done:
                 self.sample_count+=1
+                # A slow USB read can span suspend. Age starts before the first read.
+                sampled_at=monitoring_clock()
                 try: result=self.controller.live_readings()
                 except (OSError,ValueError,RuntimeError): result={'busy':True}
                 with self.guard:
                     if self.enabled and generation==self.generation:
                         self.result=result
-                        self.sampled_at=monitoring_clock()
+                        self.sampled_at=sampled_at
             self.wake.wait(max(.05,self.interval-(time.monotonic()-start)))
             self.wake.clear()
 
@@ -563,6 +590,10 @@ class Handler(BaseHTTPRequestHandler):
             from reliability import BACKEND_USAGE
             demo=self.server.controller.demo
             rows=[] if demo else gpus()
+            from cooling_tools import recovery_status
+            for row in rows:
+                if row.get('driver') == 'amdgpu':
+                    row['recovery'] = recovery_status(self.server.controller.config, row['pci'])
             driver=({'state':'unknown','managed':False,'overdrive':None,'message':'Demo. Driver settings were not checked.'}
                     if demo else driver_status())
             self.reply(200, {'gpus':rows, 'capabilities':gpu_features(rows), 'host':HOST.sample(demo), 'backend_usage':BACKEND_USAGE.sample(), 'monitor_samples':getattr(getattr(self.server,'monitor',None),'sample_count',None), 'cooling_conflicts': [] if demo else detected_conflicts(), 'driver_configured':driver['managed'], 'driver_status':driver, 'cpu': None if demo else cpu_temperature()})
@@ -659,9 +690,10 @@ class Handler(BaseHTTPRequestHandler):
                     result['capacity']=[] if c.demo else local_capacity()
                     try: record(c.config,c.demo,result)
                     except (OSError,ValueError): result['history_warning']='Storage snapshot could not be saved.'
-                elif op=='storage_history':
-                    from storage_history import history
-                    result={'history':history(c.config,c.demo)}
+                elif op in ('storage_history','storage_limit'):
+                    from storage_history import history, limit, set_limit
+                    if op=='storage_limit': set_limit(c.config,c.demo,data.get('limit'),data.get('confirmed'))
+                    result={'history':history(c.config,c.demo),'limit':limit(c.config,c.demo)}
                 elif op=='storage_history_clear':
                     if data.get('confirmed') is not True: raise ValueError('Explicit history deletion confirmation required.')
                     from storage_history import clear
@@ -680,11 +712,14 @@ class Handler(BaseHTTPRequestHandler):
                 from driver_setup import request_setup
                 self.reply(200,request_setup(data,self.server.controller.demo)); return
             if self.path == '/api/gpu-profile':
+                if data.get('operation') == 'acknowledge_recovery':
+                    from cooling_tools import acknowledge_recovery
+                    self.reply(200,acknowledge_recovery(self.server.controller.config,data,self.server.controller.demo)); return
                 from gpu_cooling import cooling_profile
                 self.reply(200,cooling_profile(self.server.controller.config,data,self.server.controller.demo)); return
             if self.path == '/api/gpu-control':
-                from gpu_cooling import request_fan_control
-                self.reply(200,request_fan_control(data,self.server.controller.demo)); return
+                from cooling_tools import tracked_gpu_control
+                self.reply(200,tracked_gpu_control(self.server.controller.config,data,self.server.controller.demo)); return
             if self.path == '/api/profiles':
                 if not hasattr(self.server,'profiles'): raise ValueError('Profiles unavailable.')
                 if data.get('operation')=='retry_display':
@@ -693,9 +728,27 @@ class Handler(BaseHTTPRequestHandler):
                 if data=={'operation':'cancel_display'}:
                     self.reply(200,{'state':self.server.profiles.cancel_display()}); return
                 if data.get('operation')=='dashboard_patch': self.reply(200,{'ok':True,'state':self.server.profiles.patch_dashboard(data.get('name'),data.get('patch'))}); return
-                if hasattr(self.server,'thermal_lighting'): self.server.thermal_lighting.stop('Profile operation; temperature lighting stopped.')
-                if data.get('operation')=='save': self.reply(200,{'ok':True,'state':self.server.profiles.save(data.get('state'),data.get('capture_display'))}); return
-                if data.get('operation')=='apply': self.reply(200,self.server.profiles.apply(data.get('name'))); return
+                profiles=self.server.profiles
+                if data.get('operation') in ('rename','duplicate'):
+                    state=profiles.organise(data['operation'],data.get('name'),data.get('destination'),data.get('revision'))
+                    self.reply(200,{'state':state}); return
+                if data.get('operation')=='recover':
+                    self.reply(200,{'state':profiles.recover(data.get('confirmed'))}); return
+                if data.get('operation')=='hold':
+                    self.reply(200,{'state':profiles.set_hold(data.get('name'),data.get('until'))}); return
+                if data=={'operation':'resume'}:
+                    self.reply(200,{'state':profiles.resume()}); return
+                if data.get('operation')=='save':
+                    state=data.get('state')
+                    if not isinstance(state,dict): raise ValueError('Invalid profile data.')
+                    with profiles.apply_lock:
+                        result=profiles.save(state,data.get('capture_display'),state.get('profile_revision'))
+                        if result['enabled'] and hasattr(self.server,'thermal_lighting'):
+                            self.server.thermal_lighting.stop('Automatic switching enabled. Temperature lighting stopped.')
+                    self.reply(200,{'ok':True,'state':result}); return
+                if data.get('operation')=='apply':
+                    if hasattr(self.server,'thermal_lighting'): self.server.thermal_lighting.stop('Applying profile. Temperature lighting stopped.')
+                    self.reply(200,profiles.apply(data.get('name'))); return
                 raise ValueError('Unknown profile operation.')
             if self.path == '/api/monitor':
                 if not hasattr(self.server,'monitor'): raise ValueError('Background monitor unavailable.')
@@ -703,7 +756,33 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, {'ok':True}); return
             if data.get('action') == 'quit':
                 self.reply(200, {'ok':True}); threading.Thread(target=self.server.shutdown, daemon=True).start(); return
-            if data.get('action') in ('sync_rgb','apply','restore','initialize','external_apply','external_stop','external_stop_all','external_scan','external_start','external_startup','external_repair_all','external_configure','scan','select_device','startup','repair') and hasattr(self.server,'thermal_lighting'): self.server.thermal_lighting.stop('Manual hardware operation; temperature lighting stopped.')
+            if data.get('action') in ('screen_test','screen_test_status','screen_test_stop'):
+                c=self.server.controller
+                if data['action']=='screen_test':
+                    profiles=self.server.profiles
+                    with profiles.apply_lock:
+                        if profiles.state()['enabled'] or c.lights.identify_job or self.server.thermal_lighting.state()['active']:
+                            raise ValueError('Pause switching and finish lighting tests first.')
+                        result=c.start_lcd_test(data.get('settings'))
+                elif data['action']=='screen_test_stop':
+                    result=c.finish_lcd_test()
+                else:
+                    result=c.lcd_test_status()
+                self.reply(200,result)
+                return
+            if data.get('action')=='lighting_identify':
+                # Serialise the final eligibility check with profile switching,
+                # screen tests and supervised temperature lighting.
+                profiles=self.server.profiles
+                with profiles.apply_lock:
+                    if profiles.state()['enabled'] or self.server.thermal_lighting.state()['active']:
+                        raise ValueError('Pause switching and stop temperature lighting first.')
+                    if self.server.controller._lcd_test or self.server.controller.radiator_boost.active:
+                        raise ValueError('Finish the active hardware test first.')
+                    result=self.server.controller.action('lighting_identify',data.get('settings'))
+                self.reply(200,result)
+                return
+            if data.get('action') in ('sync_rgb','lighting_apply','lighting_off','lighting_restore','lighting_undo','lighting_retry','apply','restore','initialize','external_apply','external_stop','external_stop_all','external_scan','external_start','external_startup','external_repair_all','external_configure','scan','select_device','startup','repair') and hasattr(self.server,'thermal_lighting'): self.server.thermal_lighting.stop('Manual hardware operation; temperature lighting stopped.')
             result=self.server.controller.action(data.get('action'),data.get('settings'))
             # Finish the one-time startup profile decision before the detector
             # can replace it. The UI may also query this idempotent operation.
@@ -831,8 +910,11 @@ def main():
     try: server.serve_forever()
     except KeyboardInterrupt: pass
     finally:
+        controller.fan_tests.close()
         server.thermal_lighting.stop('Controller exiting; temperature lighting stopped.')
         server.profiles.close()
+        controller.finish_lcd_test()
+        controller.lights.finish_identify()
         server.monitor.close()
         controller.radiator_boost.stop()
         controller.external.manager.stop()

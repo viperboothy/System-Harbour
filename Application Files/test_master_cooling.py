@@ -15,6 +15,9 @@ const info={suggested:[[40,30],[51,48],[62,65],[74,82],[85,100]],points:[[40,30]
 let g={pci:'0000:03:00.0',name:'AMD GPU',fan_control:info,fan_diagnostics:{zero_rpm_editable:true}};
 let krakenFound=true,krakenReady=true,fanFound=true,hubReady=true,busy=false,gpuControlBusy=false,staticPolling=false,systemwideBusy=false,systemwideActive=false,staticActive=false,activeMode='custom';
 function selectedGPU(){return g;}
+const hardware={selected:{}},document={hidden:false};
+let coolingReviewActive=false,centreWorking=false,testStop=null,gameProfileBusy=false,extraCoolingBusy=false;
+async function confirmHardwareTest(){return true;}
 let calls=[],failed='',telemetry={fan:900,pump:2100,liquid:32};
 async function action(name,settings){calls.push([name,settings]);return {ok:name!==failed,telemetry};}
 function gpuCurveValues(){return info.points;}

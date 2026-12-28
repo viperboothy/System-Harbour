@@ -23,7 +23,8 @@ class ProfileDashboardSyncTests(unittest.TestCase):
         j=self.profiles.apply('Default')
         self.assertTrue(j['ok']);s=j['state']['lighting_dashboard']
         self.assertEqual(s['nzxt']['colors'],['804020'])
-        self.assertEqual(s['lcd_brightness'],50)
+        # No display was captured. Manual recall leaves the backlight unchanged.
+        self.assertIsNone(s['lcd_brightness'])
         self.assertEqual(len(s['external']),3)
         self.assertTrue(all(v['color']=='804020' for v in s['external'].values()))
         self.assertEqual(self.profiles.state()['lighting_dashboard'],s)

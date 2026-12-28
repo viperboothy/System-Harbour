@@ -25,7 +25,12 @@ class ReleaseReadiness(unittest.TestCase):
             with self.assertRaises(ValueError): maintenance.rollback(dest,cfg,first.name)
             with self.assertRaises(ValueError): maintenance.rollback(dest,cfg,'../bad')
             (bins/'nzxt-rgb-controller').write_text('exec nzxt-rgb-controller/controller.py');(apps/'nzxt-rgb-controller.desktop').write_text('Name=System Harbour\n')
-            maintenance.uninstall(dest,cfg,bins,apps)
+            with patch.object(maintenance,'require_revoked_gpu',side_effect=ValueError('Revoke first')):
+                with self.assertRaisesRegex(ValueError,'Revoke first'):
+                    maintenance.uninstall(dest,cfg,bins,apps)
+            with patch.object(maintenance,'require_revoked_gpu') as check:
+                maintenance.uninstall(dest,cfg,bins,apps)
+                check.assert_called_once_with()
             self.assertEqual((cfg/'profiles.json').read_text(),'keep me');self.assertTrue((dest/'optional-dependency').is_dir());self.assertTrue((dest/'maintenance.py').exists());self.assertFalse((dest/'controller.py').exists());self.assertFalse((bins/'nzxt-rgb-controller').exists())
     def test_request_framing(self):
         server=Server(('127.0.0.1',0),Handler);server.token='token';thread=threading.Thread(target=server.serve_forever);thread.start()

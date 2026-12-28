@@ -67,5 +67,7 @@ PY
 if [[ -f "$dest/benchmark_demo.py" ]]; then
   unlink "$dest/benchmark_demo.py"
 fi
+# Only clear a failed-update guard after the entire install has succeeded.
+rm -f -- "$dest/.system-harbour-update-pending"
 printf 'Installed. Open System Harbour from the application menu, or run:\n  %s\n' "$bin"
 echo 'Open the controller for automatic startup. Manual diagnostics are available if setup needs attention.'

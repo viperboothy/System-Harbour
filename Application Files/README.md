@@ -1,3 +1,19 @@
+## v1.9.0-beta.43 · Independent lighting, safer tests and profile recovery
+
+Includes beta.40 through beta.42. Back up profiles before updating. End all active tests and verify factory cooling. The GPU helper has changed since beta.39. If you use permanent GPU authorisation, review Settings → Authorisation → Repair / update before using GPU control. See Settings → Hardware for timed tests and Settings → Profiles for independent startup and screen options. Verify physical responses yourself. GPU control remains experimental and supervised.
+
+## v1.9.0-beta.42 · Cooling recovery and monitoring
+
+Review physical fan tests and the changes to be made before the countdown. Readings expire when the application loses contact. Storage health shows the freshness of cached data and any denied direct read. An existing permanent GPU authorisation requires a separate repair after this update. Stop all tests and verify factory cooling first, then open Settings → Authorisation and review Repair / update. No privileged changes are made by the updater.
+
+## v1.9.0-beta.41 · Profiles and Hardware Test Centre
+
+Open Settings → Hardware for short, user-initiated lighting and LCD checks. They offer a countdown and attempt to restore the last accepted command. Verify the result by eye. Check profile assignments before renaming a profile. Use Quick view to review a selection without applying it.
+
+## v1.9.0-beta.40 · Lighting and recovery
+
+Protect damaged profiles and separate saved profiles from live commands. Check the selected lighting target before applying a preview. Review GPU recovery status before relying on a historic reading. Save or explicitly discard a stopped monitoring session before an update or rollback. Automatic OpenRGB downloads and the optional USB rules now have pinned integrity checks. No change to automatic cooling permissions.
+
 ## v1.9.0-beta.39 — Kraken screen switching and update recovery
 
 - For a dark desktop and a lit screen in games, enable **Settings → Profiles → Follow profile brightness**. Keep automatic profile switching on. A saved 0% turns off the backlight. Leave **Follow saved screen mode** off if only brightness should change.

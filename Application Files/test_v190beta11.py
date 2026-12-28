@@ -38,8 +38,24 @@ els.syncEffect.value='fixed';assert.equal(nativeLightingEffect('syncEffect'),'fi
             self.assertIn(f'id="{host}"',HTML)
         self.assertNotIn('id="individualThermalOpen"',HTML)
         self.assertNotIn('id="individualThermalProfile"',HTML)
-        for id in ('syncEffect','effect','extMode'):
-            self.assertIn(f"if($('{id}').value!==TEMP_EFFECT)action(",HTML)
+        # Exercise the callbacks rather than relying on a particular API name.
+        callbacks=[re.search(r"\$\('"+name+r"'\)\.onclick=\(\)=>[^\n]*?\};",HTML).group()
+                   for name in ('apply','extApply')]
+        master=HTML[HTML.index("function applyLinkedLighting("):HTML.index("$('syncLinkLCD').onchange")]
+        self.run_js("""
+const assert=require('node:assert/strict'), els={}, $=id=>els[id]??={}, TEMP_EFFECT='__temperature__';
+const profile={}, deviceDrafts={}, busy=false;
+let writes=0;
+function action(){writes++}
+function individualApply(){writes++}
+function lightingMaster(){return {}}
+""" + master + '\n'.join(callbacks) + """
+for (const effect of [TEMP_EFFECT,'fixed']){
+ for (const id of ['effect','extMode','syncEffect'])$(id).value=effect;
+ $('apply').onclick();$('extApply').onclick();applyLinkedLighting(false);applyLinkedLighting(true);
+ assert.equal(writes,effect===TEMP_EFFECT?0:4);
+}
+""")
         self.assertIn("rules=chosenThermalRules(true)",HTML)
         self.assertIn("rules.some(r=>!thermalKeys.includes(r.sensor)||!thermalTargets.some(t=>t.id===r.target))",HTML)
         self.assertIn("operation:'start',confirmed:true,rules",HTML)

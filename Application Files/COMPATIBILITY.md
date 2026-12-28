@@ -1,20 +1,20 @@
-# Compatibility matrix — 1.9.0-beta.39
+# Compatibility matrix — 1.9.0-beta.43
 
-Feature-level status, not certification. Runtime detection, permissions and device validation take precedence. No new physical hardware has been tested in this release.
+Feature-level status, not certification. Runtime detection, permissions and device validation take precedence. Read-only discovery on one SteamOS desktop confirmed devices and some sensors. Physical control checks remain open.
 
 | Family | Implemented path | Validation status |
 |---|---|---|
-| NZXT Kraken Elite 2023 | Cooling telemetry, RGB, opt-in profile brightness, approved LCD recall | Simulated switches and recorded commands. Physical screen and resume checks pending |
-| NZXT 2023 RGB controller | liquidctl RGB | Previous owner observations only; revalidate |
-| AMD Radeon RX 9070 XT | amdgpu telemetry, supervised experimental fan controls | Owner reported background cooling working in earlier beta; gaming/unattended not validated |
+| NZXT Kraken Elite 2023 | Cooling telemetry, RGB, opt-in profile brightness, approved LCD recall | Detected with pump and coolant readings. Simulated switches passed. Physical screen and resume checks pending |
+| NZXT 2023 RGB controller | liquidctl RGB | USB detection only in this review. Verify each port and restoration |
+| AMD Radeon RX 9070 XT | amdgpu telemetry, supervised experimental fan controls | Temperature and RPM readings available. Supervised recovery pending. No unattended or gaming control approval |
 | Other AMD GPUs | Runtime hwmon / firmware capability detection | Untested per model |
 | NVIDIA / Intel | Read-only monitoring when supported sensors are present | Untested per model; no fan-control claim |
 | Corsair / ASUS / EVGA | Compatibility discovery and read-only sensor reports | Corsair Hydro H150i Pro XT fixtures distinguish RPM from duty. No additional control |
 | Motherboard fans | Read-only detection, NCT6798 and NCT6799 RPM and PWM mode if exposed | Synthetic sensor files only. Header mapping and control unverified |
 | RAM / GPU / peripherals via OpenRGB | Device and effect-specific controls | Dependent on installed backend and individual devices |
-| V-Color Manta XSky DDR5 (`TMXSAL1660830KWK`) | Optional motherboard SMBus access repair for ENE SMBus DRAM | Exact kit and adapter match required. Live SteamOS validation pending |
+| V-Color Manta XSky DDR5 (`TMXSAL1660830KWK`) | Optional motherboard SMBus access repair for ENE SMBus DRAM | Two ENE DRAM endpoints detected. Exact kit and adapter match required for repair. Verify each LED, cold boot and resume |
 | SMART storage | Local read-only checks, optional approved access | Per device and OS permissions |
-| SteamOS Gaming Mode | Session hint and keyboard-friendly Quick view | No native gamepad integration. Session transitions need a SteamOS test |
+| SteamOS Gaming Mode | Session hint and Quick view with standard browser gamepad input | No native gamepad integration. Session transitions need a SteamOS test |
 
 Report a model, firmware, driver, OS and feature-level evidence separately. Mock and automated results must never grant physical validation or unattended cooling approval.
 

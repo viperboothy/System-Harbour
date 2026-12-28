@@ -360,6 +360,25 @@ def zero_rpm_idle_state(obs, previously_stopped=False):
     # Margin is a local watchdog policy, not a claim about the device's actual hysteresis.
     return temp <= threshold-3 if not previously_stopped else temp < threshold+3
 
+def interrupted_sample(last, now):
+    """The watchdog normally samples every two seconds, including after suspend."""
+    return now < last or now - last >= 12
+
+
+def invalid_idle_reading(obs, previous=None, limit=70):
+    """Reject malformed data or loss of sensors previously present on this card."""
+    for field, minimum, cap in (('hotspot', 0.1, limit), ('memory_temperature', 0.1, 90),
+                                 ('utilization', 0, 70)):
+        value = obs.get(field)
+        if field != 'hotspot' and value is None and (previous or {}).get(field) is None:
+            continue
+        if type(value) not in (int, float) or not minimum <= value < cap:
+            return True
+    rpm, raw, maximum = (obs.get(k) for k in ('fan_rpm', 'pwm_raw', 'pwm_max'))
+    return (type(rpm) is not int or rpm < 0 or type(maximum) is not int or maximum <= 0 or
+            type(raw) is not int or not 0 <= raw <= maximum)
+
+
 def static_test(dev,path,duty,writer=curve_write,conflicts=cooling_conflicts,observe=fan_observation,sleep=time.sleep,reset=None,keep=False,curve_spec=None):
     """Single bounded transaction. Always restore factory cooling unless another controller takes over."""
     points=static_points(read(path),duty) if curve_spec is None else validate_supervised_curve(read(path),curve_spec)
@@ -373,9 +392,10 @@ def static_test(dev,path,duty,writer=curve_write,conflicts=cooling_conflicts,obs
     expected_zero=None if no_zero else desired_zero
     reset=reset or (lambda d: restore_factory(d,writer))
     initial=observe(dev)
-    if (initial.get('memory_temperature') or 0)>=90 or (initial.get('utilization') or 0)>=70 or initial.get('hotspot') is None or not 0<initial['hotspot']<70 or type(initial.get('pwm_max')) is not int or initial['pwm_max']<=0 or initial.get('fan_rpm') is None or initial.get('pwm_raw') is None:
+    if invalid_idle_reading(initial):
         raise ValueError('Supervised cooling requires valid fan telemetry and a hotspot below 70°C. Keep the GPU idle.')
     samples=[]; status='inconclusive'; detail=''; recovery=None; competing=False; idle_stopped=False
+    last_at=lease_clock(); previous=initial
     try:
         # Stage Zero RPM before the curve; commit the curve first, then the staged Zero RPM if needed.
         # Never set minimum PWM, acoustic parameters, direct PWM, or power management here.
@@ -395,11 +415,15 @@ def static_test(dev,path,duty,writer=curve_write,conflicts=cooling_conflicts,obs
             if curve_spec is not None and (parse_curve(read(path)) or {}).get('points')!=points:
                 status='mismatch'; detail='Firmware curve changed during verification.'; break
             obs=observe(dev); rpm=obs.get('fan_rpm'); raw=obs.get('pwm_raw'); maximum=obs.get('pwm_max'); temp=obs.get('hotspot'); zero=obs.get('zero_rpm_enabled')
-            expected=duty if curve_spec is None else curve_duty(points,temp) if temp is not None else 100
+            now = lease_clock()
+            if interrupted_sample(last_at, now) or invalid_idle_reading(obs, previous):
+                status='safety_stop'; detail='Idle limit, missing telemetry or monitoring interruption.'; break
+            previous=obs; last_at=now
+            expected=duty if curve_spec is None else curve_duty(points,temp)
             actual,good=supervised_match(obs,expected,expected_zero,curve_spec is None)
             idle_stopped=bool(desired_zero and actual==0 and zero_rpm_idle_state(obs,idle_stopped))
             samples.append(dict(seconds=i*2,rpm=rpm,duty=actual,hotspot=temp,zero=zero,expected=expected,match=good,zero_idle=idle_stopped))
-            if temp is None or not 0<temp<(75 if curve_spec is None else 70) or zero is not expected_zero or (no_zero and not zero_control_absent(dev)) or actual is None or rpm is None or (obs.get('memory_temperature') or 0)>=90 or (obs.get('utilization') or 0)>=70:
+            if zero is not expected_zero or (no_zero and not zero_control_absent(dev)) or actual is None:
                 status='safety_stop'; detail='Temperature or Zero RPM state outside test limits.'; break
             if i>=3 and not any(x['match'] or x['zero_idle'] for x in samples[-3:]):
                 status='mismatch'; detail='Requested '+label+' duty was not sustained. '+('Zero RPM may prevent idle verification; retry with it off.' if desired_zero else ''); break
@@ -415,7 +439,7 @@ def static_test(dev,path,duty,writer=curve_write,conflicts=cooling_conflicts,obs
     held=keep and status in ('telemetry_verified','zero_rpm_idle_unverified') and not competing
     ok=status=='telemetry_verified' and (held or bool(recovery and recovery.get('ok')))
     if held:
-        return {'ok':True,'holding':True,'zero_control_absent':no_zero,'message':detail+' Supervised '+label+' cooling active; factory cooling will be requested on timeout, unsafe telemetry or session exit. Idle testing only.', 'requested_points':points,'after_curve':locals().get('curve_readback'),'observation':observe(dev),'response_check':{'status':status,'samples':samples,'recovery':None}}
+        return {'ok':True,'holding':True,'zero_control_absent':no_zero,'message':detail+' Supervised '+label+' cooling active; factory cooling will be requested on timeout, unsafe telemetry or session exit. Idle testing only.', 'requested_points':points,'after_curve':locals().get('curve_readback'),'observation':previous,'response_check':{'status':status,'samples':samples,'recovery':None}}
     return {'ok':ok,'message':detail+' '+(recovery['message'] if recovery else 'Factory recovery not performed; verify cooling before load.')+' Cooling test ended; physical cooling is not verified.', 'requested_points':points,'after_curve':locals().get('curve_readback'),'observation':observe(dev),'response_check':{'status':status,'samples':samples,'recovery':recovery}}
 
 def apply_firmware(pci,operation,points=None,root=Path('/sys/bus/pci/devices'),writer=curve_write,conflicts=cooling_conflicts,allow_hold=False):
@@ -512,10 +536,11 @@ def apply_firmware(pci,operation,points=None,root=Path('/sys/bus/pci/devices'),w
     message+=' Physical fan response is not yet verified.'
     return {'ok':True,'message':message, 'pci':pci, 'requested_points':points,'before_curve':before,'after_curve':after,'observation':fan_observation(dev)}
 
-def response_guard(dev,operation,points,result,conflicts,observe=fan_observation,sleep=time.sleep,reset=restore_factory):
+def response_guard(dev,operation,points,result,conflicts,observe=fan_observation,sleep=time.sleep,reset=restore_factory,*,baseline=None):
     """Bounded check; stored values alone never establish physical response."""
     if operation not in ('apply','minimum_pwm') or not result.get('ok'): return result
     samples=[]
+    previous=baseline; last_at=lease_clock()
     for i in range(21):
         if i: sleep(2)
         obs=observe(dev); rpm=obs.get('fan_rpm'); raw=obs.get('pwm_raw'); maximum=obs.get('pwm_max'); temp=obs.get('hotspot'); zero=obs.get('zero_rpm_enabled')
@@ -531,6 +556,14 @@ def response_guard(dev,operation,points,result,conflicts,observe=fan_observation
         samples.append({'seconds':i*2,'rpm':rpm,'duty':duty,'hotspot':temp,'zero':zero,'expected':expected,'mismatch':bad})
         if running:=conflicts():
             result.update(ok=False,message='Competing cooling software appeared during the check. No additional writes made; restore factory cooling before load.',response_check={'status':'conflict','samples':samples,'conflicts':running}); return result
+        now=lease_clock()
+        if interrupted_sample(last_at, now) or (previous and invalid_idle_reading(obs, previous, 75) and not (temp is not None and temp>=75)):
+            recovery=reset(dev)
+            result.update(ok=False,message='GPU sensor or monitoring continuity was lost. '+recovery['message'],
+                          response_check={'status':'interrupted','samples':samples,'recovery':recovery})
+            return result
+        if not invalid_idle_reading(obs, limit=75): previous=obs
+        last_at=now
         if temp is not None and temp>=75:
             recovery=reset(dev); result.update(ok=False,message='Cooling check reached the idle safety limit. '+recovery['message'],response_check={'status':'thermal_limit','samples':samples,'recovery':recovery}); return result
         # Allow initial spin-up, then catch late sustained deficits while recovery is authorized.
@@ -543,8 +576,15 @@ def response_guard(dev,operation,points,result,conflicts,observe=fan_observation
     return result
 
 def apply_checked(pci,operation,points=None,conflicts=cooling_conflicts,allow_hold=False):
+    # The first post-commit poll must be compared to real pre-write evidence.
+    # Recovery operations must remain available even if sensors are lost.
+    baseline=None
+    if operation in ('apply','minimum_pwm','zero_rpm'):
+        baseline=fan_observation(amd_device(pci))
+        if invalid_idle_reading(baseline,limit=75):
+            raise ValueError('Live fan speed, duty and safe idle temperatures are required. No change made.')
     result=apply_firmware(pci,operation,points,conflicts=conflicts,allow_hold=allow_hold)
-    return response_guard(Path('/sys/bus/pci/devices')/pci,operation,points,result,conflicts)
+    return response_guard(Path('/sys/bus/pci/devices')/pci,operation,points,result,conflicts,baseline=baseline)
 
 def lact_active(runner=subprocess.run):
     try:
@@ -717,7 +757,7 @@ class StaticWatch:
         self.observe=observe; self.detect=detect; self.reset=reset; self.clock=clock; self.resolve=resolve
         self.pci=None; self.last={'holding':False,'ok':True,'message':'No supervised static cooling active.'}
     def start(self,pci,duty,no_zero=False,idle_stopped=False):
-        self.pci=pci; self.duty=duty; self.deadline=self.clock()+60; self.bad=0
+        self.pci=pci; self.duty=duty; self.sample_at=self.clock(); self.deadline=self.sample_at+60; self.bad=0
         self.curve=duty if isinstance(duty,dict) else None
         self.no_zero=bool(no_zero and self.curve and not self.curve['zero'])
         self.zero_stopped=bool(idle_stopped and self.curve and self.curve['zero'])
@@ -737,14 +777,19 @@ class StaticWatch:
     def tick(self):
         if self.pci is None: return self.last
         try:
-            if self.clock()>=self.deadline: return self.stop('Supervised cooling lease expired.')
+            now = self.clock()
+            if now>=self.deadline: return self.stop('Supervised cooling lease expired.')
+            if interrupted_sample(self.sample_at, now): return self.stop('Suspend or monitoring interruption detected.')
             if self.detect(): return self.stop('Competing cooling controller appeared.')
             dev=self.resolve(self.pci)
             if self.curve and (parse_curve(read(dev/'gpu_od/fan_ctrl/fan_curve')) or {}).get('points')!=self.curve['points']:
                 return self.stop('Supervised firmware curve changed or disappeared.')
             obs=self.observe(dev)
             raw,maximum,temp,rpm,zero=(obs.get(k) for k in ('pwm_raw','pwm_max','hotspot','fan_rpm','zero_rpm_enabled'))
-            if temp is None or not 0<temp<70 or zero is not (None if self.no_zero else self.curve['zero'] if self.curve else False) or (self.no_zero and not zero_control_absent(dev)) or (obs.get('memory_temperature') or 0)>=90 or (obs.get('utilization') or 0)>=70 or type(raw) is not int or type(maximum) is not int or not 0<=raw<=maximum or maximum<=0 or rpm is None:
+            self.sample_at=self.clock()
+            if (interrupted_sample(now, self.sample_at) or invalid_idle_reading(obs, self.last.get('observation'))
+                    or zero is not (None if self.no_zero else self.curve['zero'] if self.curve else False)
+                    or (self.no_zero and not zero_control_absent(dev))):
                 return self.stop('Cooling safety limit or missing telemetry.')
             expected=curve_duty(self.curve['points'],temp) if self.curve else self.duty
             duty,good=supervised_match(obs,expected,None if self.no_zero else self.curve['zero'] if self.curve else False,not self.curve)

@@ -100,7 +100,11 @@ def choose_profile():
     name,ok=QInputDialog.getItem(view,'Apply hardware profile','Choose a saved profile:',names,names.index(selected) if selected in names else 0,False)
     if ok: tray_apply(name)
 menu.addAction('Apply hardware profile…',choose_profile)
-menu.addAction('Turn off lighting',lambda:page.runJavaScript('window.nzxtTrayLightingOff && window.nzxtTrayLightingOff(); true'))
+def tray_lights(restore):
+    page.runJavaScript('window.nzxtTrayLightingOff && window.nzxtTrayLightingOff('+json.dumps(restore)+'); true',
+        lambda _:QTimer.singleShot(400,lambda:page.runJavaScript('JSON.stringify(window.nzxtTrayStatus || null)',tray_result)))
+menu.addAction('Lights off temporarily',lambda:tray_lights(False))
+menu.addAction('Restore lights',lambda:tray_lights(True))
 menu.addSeparator(); menu.addAction('Exit controller',quit_app); tray.setContextMenu(menu)
 tray.activated.connect(lambda reason: show_window() if reason in (QSystemTrayIcon.ActivationReason.Trigger,QSystemTrayIcon.ActivationReason.DoubleClick) else None)
 

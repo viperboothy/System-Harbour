@@ -52,6 +52,8 @@ def save_session_report(config, data, demo=False):
     except (TypeError,ValueError,RecursionError): raise ValueError('Invalid report data.') from None
     if len(payload.encode('utf-8'))>6*1024*1024: raise ValueError('Session report too large.')
     folder=Path(config)/('demo-session-reports' if demo else 'session-reports')
+    if Path(config).is_symlink() or folder.is_symlink():
+        raise ValueError('The private session report directory cannot be a symbolic link.')
     folder.mkdir(mode=0o700,parents=True,exist_ok=True)
     fd,name=tempfile.mkstemp(prefix='system-harbour-session-',suffix='.json',dir=folder)
     try:

@@ -37,7 +37,7 @@ class GPUApplyFeedback(unittest.TestCase):
         self.assertEqual(f.commands[-1],'r')
     def test_ui_feedback_and_no_second_confirmation(self):
         html=Path(__file__).with_name('interface.html').read_text()
-        action=html.split('async function gpuFanAction(operation)')[1].split("$('gpuFanApply').onclick")[0]
+        action=html.split('async function gpuFanAction(')[1].split("$('gpuFanApply').onclick")[0]
         self.assertNotIn('window.confirm(',action)
         self.assertIn("$('gpuFanConfirm').checked",action)
         self.assertIn('[REQUEST]',action)

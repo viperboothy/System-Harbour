@@ -55,3 +55,30 @@ class RecoveryTests(unittest.TestCase):
         from pathlib import Path
         html=Path(__file__).with_name('interface.html').read_text()
         self.assertIn("operation==='minimum_pwm'&&sample.zero===false&&sample.duty!=null",html)
+
+    def test_live_writes_require_valid_baseline(self):
+        from unittest.mock import patch
+        import gpu_cooling as gpu
+        with patch.object(gpu,'amd_device',return_value=self.f.dev), patch.object(gpu,'apply_firmware') as write:
+            for operation in ('apply','minimum_pwm','zero_rpm'):
+                with self.assertRaisesRegex(ValueError,'Live fan speed'):
+                    gpu.apply_checked(self.f.pci,operation)
+            write.assert_not_called()
+
+    def test_first_post_commit_loss_recovers(self):
+        baseline=dict(self.obs(900,77),utilization=3)
+        for first in (self.obs(None,None),self.obs(900,77),dict(baseline,utilization=90)):
+            reset=Mock(return_value={'ok':True,'message':'Factory reset requested'})
+            outcome=response_guard(self.f.dev,'minimum_pwm',30,{'ok':True},lambda:[],
+                                   lambda _:first,lambda _:None,reset,baseline=baseline)
+            self.assertFalse(outcome['ok'])
+            self.assertEqual(outcome['response_check']['status'],'interrupted')
+            reset.assert_called_once_with(self.f.dev)
+
+    def test_recovery_available_without_fan_telemetry(self):
+        from unittest.mock import patch
+        import gpu_cooling as gpu
+        with patch.object(gpu,'fan_observation') as observe, patch.object(gpu,'apply_firmware',return_value={'ok':True}) as write:
+            self.assertTrue(gpu.apply_checked(self.f.pci,'factory_reset')['ok'])
+            observe.assert_not_called()
+            write.assert_called_once()

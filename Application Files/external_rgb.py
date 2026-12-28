@@ -541,6 +541,9 @@ class ExternalRGB:
             if self.stopped_by_user: return self.report(False,'Lighting paused after a manual stop. Start or scan OpenRGB to reconnect.')
             row=next((d for d in self.devices if d['key']==settings.get('key') and d['usable']),None)
             if not row or not any(m['name']==settings.get('mode') for m in row['modes']): return self.report(False,'Select a detected device and mode first.')
+            if 'brightness' in settings and (type(settings['brightness']) is not int or not 1<=settings['brightness']<=100 or
+                    not any(m['name']==settings['mode'] and m.get('brightness') for m in row['modes'])):
+                return self.report(False,'Native brightness unavailable. Check the selected mode.')
             if not re.fullmatch(r'[0-9a-fA-F]{6}',str(settings.get('color',''))): return self.report(False,'Invalid colour.')
             if any(d['nzxt'] for d in self.devices): return self.report(False,'Disable NZXT detectors in OpenRGB before using this panel.')
         if self.demo:
@@ -555,7 +558,7 @@ class ExternalRGB:
         python=self.venv/'bin/python'
         if not python.is_file(): return self.report(False,'SDK bridge missing. Select Install SDK bridge.')
         try:
-            req={'action':'scan'} if action=='external_scan' else {'action':'apply',**{k:settings[k] for k in ('key','mode','color')}}
+            req={'action':'scan'} if action=='external_scan' else {'action':'apply',**{k:settings[k] for k in ('key','mode','color','brightness') if k in settings}}
             recovery=''
             try: result=self.sdk_request(python,req)
             except (OSError,ValueError) as e:

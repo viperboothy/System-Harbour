@@ -25,7 +25,7 @@ class GameProfileTests(unittest.TestCase):
     def test_invalid_reference_and_brightness(self):
         self.data['desktop']='missing';self.assertRaises(ValueError,self.p.save,self.data);self.data['desktop']='Desktop';self.game['brightness']=101;self.assertRaises(ValueError,self.p.save,self.data)
     def test_manual(self):
-        self.p.save(self.data);self.assertTrue(self.p.apply('Desktop')['ok']);self.controller.action.assert_called_once_with('sync_rgb',self.desktop)
+        self.p.save(self.data);self.assertTrue(self.p.apply('Desktop')['ok']);self.controller.action.assert_called_once_with('sync_rgb',{**self.desktop,'rgb_only':True})
     def test_failure_no_loop(self):
         self.controller.action.return_value={'ok':False,'sync_summary':'failed'};self.p.save(self.data);self.p.tick({'1091500'});self.p.tick({'1091500'});self.p.tick({'1091500'});self.assertEqual(self.controller.action.call_count,1);self.assertIn('Could not',self.p.state()['status'])
     def test_process_ids_only(self):
