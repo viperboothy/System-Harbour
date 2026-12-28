@@ -1,4 +1,4 @@
-# Compatibility matrix — 1.9.0-beta.37
+# Compatibility matrix — 1.9.0-beta.38
 
 Feature-level status, not certification. Runtime detection, permissions and device validation take precedence. No new physical hardware has been tested in this release.
 
@@ -17,6 +17,10 @@ Feature-level status, not certification. Runtime detection, permissions and devi
 | SteamOS Gaming Mode | No dedicated integration | Requires physical testing |
 
 Report a model, firmware, driver, OS and feature-level evidence separately. Mock and automated results must never grant physical validation or unattended cooling approval.
+
+### GPU fan control advice
+
+On systems using amdgpu, System Harbour compares the running OverDrive setting with its saved driver option and the time SteamOS started. If the evidence is incomplete, the app cannot establish whether a restart is due. An enabled setting alone cannot establish that the selected card exposes an editable curve or that the fans respond.
 
 ### RAM access repair
 

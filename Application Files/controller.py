@@ -545,7 +545,7 @@ class Handler(BaseHTTPRequestHandler):
             c=self.server.controller
             self.reply(200,{'history':history(c.config,c.demo) if self.path=='/api/validation-history' else [],'startup':startup_settings(c.config,c.demo),'startup_profile_names':sorted(self.server.profiles.state()['profiles']) if hasattr(self.server,'profiles') else [],'startup_status':getattr(self.server,'startup_profile_result',{}).get('message',''),'startup_gpu':self.server.startup_gpu.state() if hasattr(self.server,'startup_gpu') else {'available':False,'enabled':False,'message':'Automatic GPU startup unavailable.'},'dependencies':dependency_status(c),'restore_status':getattr(self.server,'restore_status','')})
         elif self.path == '/api/desktop' and self.authenticated() and hasattr(self.server,'desktop'):
-            self.reply(200, self.server.desktop.state())
+            self.reply(200, {**self.server.desktop.state(),'update_result':getattr(self.server,'update_result','')})
         elif self.path == '/api/rgb-setup' and self.authenticated():
             self.reply(200, {'message':self.server.controller.external.message,'connection_status':self.server.controller.external.connection_health()})
         elif self.path == '/api/profile-status' and self.authenticated() and hasattr(self.server,'profiles'):
@@ -555,13 +555,15 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, {'state':self.server.profiles.state(),'library':steam_library() if not self.server.controller.demo else {'1091500':'Cyberpunk 2077','1245620':'ELDEN RING'},'applications':running_applications() if not self.server.controller.demo else {'exe:/usr/bin/example-game':'Example non-Steam game'}})
         elif self.path == '/api/gpu' and self.authenticated():
             from gpu_cooling import gpus, detected_conflicts
-            from driver_setup import managed_status
+            from driver_setup import driver_status
             from hardware_capabilities import gpu_features
             from system_monitor import HOST
             from reliability import BACKEND_USAGE
             demo=self.server.controller.demo
             rows=[] if demo else gpus()
-            self.reply(200, {'gpus':rows, 'capabilities':gpu_features(rows), 'host':HOST.sample(demo), 'backend_usage':BACKEND_USAGE.sample(), 'cooling_conflicts': [] if demo else detected_conflicts(), 'driver_configured': False if demo else managed_status(), 'cpu': None if demo else cpu_temperature()})
+            driver=({'state':'unknown','managed':False,'overdrive':None,'message':'Demo. Driver settings were not checked.'}
+                    if demo else driver_status())
+            self.reply(200, {'gpus':rows, 'capabilities':gpu_features(rows), 'host':HOST.sample(demo), 'backend_usage':BACKEND_USAGE.sample(), 'cooling_conflicts': [] if demo else detected_conflicts(), 'driver_configured':driver['managed'], 'driver_status':driver, 'cpu': None if demo else cpu_temperature()})
         elif self.path in ('/api/cooling-tools','/api/cooling-tools/status') and self.authenticated():
             c=self.server.controller
             result={'radiator':c.radiator_boost.state()}
@@ -575,7 +577,16 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.authenticated() or self.headers.get_all('Origin') != [f'http://127.0.0.1:{self.server.server_port}']:
             self.reply(403, {'error':'Unauthorized request'}); return
-        if self.path not in ('/api/action','/api/monitor','/api/profiles','/api/gpu-control','/api/gpu-profile','/api/desktop','/api/driver-setup','/api/session-report','/api/reliability'): self.reply(404, {'error':'Not found'}); return
+        updates=getattr(self.server,'updates',None)
+        if updates and not updates.enter():
+            self.reply(409, {'error':'System Harbour is restarting.'}); return
+        try:
+            self.handle_command()
+        finally:
+            if updates: updates.leave()
+
+    def handle_command(self):
+        if self.path not in ('/api/updates','/api/action','/api/monitor','/api/profiles','/api/gpu-control','/api/gpu-profile','/api/desktop','/api/driver-setup','/api/session-report','/api/reliability'): self.reply(404, {'error':'Not found'}); return
         try:
             lengths=self.headers.get_all('Content-Length') or []
             if len(lengths)!=1 or not re.fullmatch(r'[0-9]{1,8}',lengths[0]) or self.headers.get('Transfer-Encoding') is not None: raise ValueError('Invalid request framing.')
@@ -591,6 +602,15 @@ class Handler(BaseHTTPRequestHandler):
             if len(raw)!=size: raise ValueError('Incomplete request.')
             data = json.loads(raw,parse_constant=lambda value: (_ for _ in ()).throw(ValueError('Non-finite JSON value.')))
             if not isinstance(data, dict): raise ValueError('Invalid request.')
+            if self.path == '/api/updates':
+                if not hasattr(self.server,'updates'): raise ValueError('Application updates are unavailable.')
+                result=self.server.updates.handle(self.server,data)
+                try:
+                    self.reply(200,result)
+                finally:
+                    if result.get('restarting'):
+                        threading.Thread(target=self.server.shutdown,daemon=True).start()
+                return
             if self.path == '/api/reliability':
                 from reliability import write_backup, stage_backup, save_startup, startup_lighting, inventory, validation_summary
                 c=self.server.controller; p=self.server.profiles; op=data.get('operation')
@@ -733,6 +753,26 @@ def open_ui(url, shutdown=None, browser=False, login=False, config=CONFIG, demo=
     if shutdown: shutdown()
 
 
+def restart_after_update(outcome,args):
+    # A separate process lets the old Qt child detect the end of its parent.
+    message='System Harbour could not restart. Reopen it from the application menu.'
+    if outcome!='repair':
+        cmd=[sys.executable,str(ROOT/'controller.py'),'--update-result',outcome]
+        if args.cli: cmd.extend(['--cli',args.cli])
+        if args.browser: cmd.append('--browser')
+        if args.no_browser: cmd.append('--no-browser')
+        try:
+            subprocess.Popen(cmd,start_new_session=True)
+            return
+        except OSError:
+            pass
+    else:
+        message='Update recovery failed. Reinstall System Harbour from a known-good SteamOS ZIP.'
+    print(message,flush=True)
+    if shutil.which('kdialog'):
+        subprocess.run(['kdialog','--error',message],check=False)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cli', help='Absolute path to nzxt-rgb executable')
@@ -742,6 +782,8 @@ def main():
     parser.add_argument('--login', action='store_true', help='Launch at desktop login using saved window preferences')
     parser.add_argument('--no-browser', action='store_true', help='Print URL without opening browser')
     parser.add_argument('--sudo-fallback', action='store_true', help='Use existing terminal sudo authentication; prefer device permissions setup')
+    from app_updates import Updates, RESULTS
+    parser.add_argument('--update-result', choices=RESULTS, help=argparse.SUPPRESS)
     args = parser.parse_args()
     from desktop_preferences import DesktopPreferences, single_instance
     instance=None
@@ -763,12 +805,14 @@ def main():
         if subprocess.run([controller.sudo, '-v']).returncode != 0:
             print('Authentication failed; diagnostics remain available.', flush=True)
     server = Server(('127.0.0.1', 0), Handler); server.controller = controller; server.token = secrets.token_urlsafe(32); server.restore_status=restore_status
+    server.updates=Updates()
+    server.update_result=RESULTS.get(args.update_result,'')
     server.desktop=DesktopPreferences(controller.config, controller.demo)
     server.monitor = LiveMonitor(controller)
     from game_profiles import GameProfiles
     server.profiles=GameProfiles(controller); server.profiles.startup_pending=True; server.profiles.start()
     from reliability import StartupGPU
-    server.startup_gpu=StartupGPU(server,manual_launch=not (args.login or args.no_browser))
+    server.startup_gpu=StartupGPU(server,manual_launch=not (args.login or args.no_browser or args.update_result))
     from beta_features import ThermalLighting
     server.thermal_lighting=ThermalLighting()
     url = f'http://127.0.0.1:{server.server_port}/#{server.token}'
@@ -783,6 +827,10 @@ def main():
         controller.radiator_boost.stop()
         controller.external.manager.stop()
         server.server_close()
+        # Switch files only after shutdown, before releasing the per-user instance lock.
+        outcome=server.updates.finish(server) if instance is not None and server.updates.pending else None
         if instance is not None: instance.close()
+    if outcome:
+        restart_after_update(outcome,args)
 
 if __name__ == '__main__': main()

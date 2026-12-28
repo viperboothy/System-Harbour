@@ -5,7 +5,7 @@ from pathlib import Path
 
 # Fixed allowlist: never copy arbitrary executable files from a snapshot.
 FILES = tuple('desktop_preferences.py driver_setup.py game_profiles.py gpu_cooling.py desktop_window.py install-window.sh lcd_repair.py controller.py cooling_tools.py portable.py external_rgb.py hardware_inventory.py hardware_capabilities.py cooler_adapters.py system_monitor.py reliability.py beta_features.py storage_health.py storage_history.py BETA_TESTING.md managed_rgb.py rgb_install.py rgb_sdk.py openrgb_setup.sh setup.sh interface.html README.md icon.svg'.split())
-EXTRAS = ('maintenance.py','ram_access.py','RELEASE_READINESS.md','COMPATIBILITY.md','PRIVACY.md','BUG_REPORT.md','THIRD_PARTY.md','permanent-gpu-auth.sh')
+EXTRAS = ('maintenance.py','app_updates.py','github_releases.py','update_package.py','ram_access.py','RELEASE_READINESS.md','COMPATIBILITY.md','PRIVACY.md','BUG_REPORT.md','THIRD_PARTY.md','permanent-gpu-auth.sh')
 LEGACY_BENCHMARK = 'benchmark_demo.py'
 OPTIONAL_SNAPSHOT_FILES = EXTRAS + (LEGACY_BENCHMARK,)
 

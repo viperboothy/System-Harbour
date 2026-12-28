@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 from managed_rgb import ManagedRGB
 
-VERSION='1.9.0-beta.37'
+VERSION='1.9.0-beta.38'
 MAX_BACKUP=70*1024*1024
 
 
@@ -383,7 +383,7 @@ def inventory(controller):
 
 
 def dependency_status(c):
-    return {'demo':c.demo,'python':platform.python_version(),'liquidctl':'Simulation' if c.demo else 'Detected' if c.binary and Path(c.binary).is_file() and os.access(c.binary,os.X_OK) else 'Not available (optional on systems without USB coolers)','OpenRGB':'Simulation' if c.demo else c.external.connection_health(),'smartctl':'Simulation' if c.demo else 'Available' if shutil.which('smartctl') else 'Not installed (optional storage health)', 'Konsole':'Available' if shutil.which('konsole') else 'Unavailable','update_source':'No trusted release source configured; use manually supplied release packages.'}
+    return {'demo':c.demo,'python':platform.python_version(),'liquidctl':'Simulation' if c.demo else 'Detected' if c.binary and Path(c.binary).is_file() and os.access(c.binary,os.X_OK) else 'Not available (optional on systems without USB coolers)','OpenRGB':'Simulation' if c.demo else c.external.connection_health(),'smartctl':'Simulation' if c.demo else 'Available' if shutil.which('smartctl') else 'Not installed (optional storage health)', 'Konsole':'Available' if shutil.which('konsole') else 'Unavailable','update_source':'GitHub Releases · viperboothy/System-Harbour · check manually in Settings → Updates.'}
 
 
 class BackendUsage:

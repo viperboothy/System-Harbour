@@ -1,5 +1,5 @@
 """Opt-in SteamOS module configuration; no bootloader/initramfs edits."""
-import json, os, re, shutil, subprocess, sys, stat
+import json, os, re, shutil, subprocess, sys, stat, time
 from pathlib import Path
 
 CONF=Path('/etc/modprobe.d/99-nzxt-amdgpu-overdrive.conf')
@@ -17,6 +17,58 @@ def owned(text):
 def managed_status(path=CONF):
     try: return not path.is_symlink() and owned(path.read_text())
     except OSError: return False
+
+def driver_status(conf=CONF, mask=MASK, boot_info=Path('/proc/stat'), cmdline=Path('/proc/cmdline')):
+    """Compare the live OverDrive bit with our saved option, without changing either."""
+    managed=False
+    try:
+        enabled=bool(mask_value(mask.read_text()) & 0x4000)
+    except (OSError,ValueError):
+        enabled=None
+
+    def report(state,message):
+        return dict(state=state, managed=managed, overdrive=enabled, message=message)
+
+    try:
+        info=conf.lstat()
+    except FileNotFoundError:
+        info=None
+    except OSError:
+        return report('unknown','Could not inspect the saved AMD driver setting.')
+    if info is not None:
+        if not stat.S_ISREG(info.st_mode) or info.st_size>1024:
+            return report('conflict','The AMD driver configuration is not a recognised System Harbour file.')
+        try:
+            text=conf.read_text()
+        except (OSError,ValueError):
+            return report('unknown','Could not read the saved AMD driver setting.')
+        managed=owned(text)
+        if not managed or not (mask_value(text.rsplit('=',1)[-1]) & 0x4000):
+            return report('conflict','The AMD driver configuration differs from the expected System Harbour setting.')
+    if enabled is True:
+        return report('enabled','AMD OverDrive is enabled. Check the selected GPU for fan curve support.')
+    if enabled is None:
+        return report('unknown','Could not read the active AMD OverDrive setting.')
+    try:
+        if re.search(r'(?:^|\s)amdgpu\.ppfeaturemask=',cmdline.read_text()):
+            return report('conflict','An existing boot parameter controls AMD OverDrive. Check GPU diagnostics before changing it.')
+        if not managed:
+            return report('unconfigured','AMD OverDrive is disabled. No System Harbour driver setting is saved.')
+        boot=re.search(r'^btime[ \t]+([0-9]+)$',boot_info.read_text(),re.M)
+        if boot:
+            # /proc/stat records only whole seconds. Do not guess if the
+            # timestamps overlap or the clock cannot establish their order.
+            started=int(boot.group(1))
+            saved=info.st_mtime
+            now=time.time()
+            if 0<started<=now and 0<saved<=now:
+                if saved>=started+1:
+                    return report('restart_required','The AMD setting was saved after startup. Restart SteamOS, then check GPU fan control again.')
+                if saved<started:
+                    return report('not_applied','AMD OverDrive is still disabled after restart. Review GPU diagnostics for driver loading issues.')
+    except (OSError,ValueError):
+        pass
+    return report('unknown','AMD OverDrive is disabled. Could not verify whether the saved setting predates this boot.')
 
 def prepare(operation, conf=CONF, mask=MASK, os_release=Path('/etc/os-release'), cmdline=Path('/proc/cmdline'), runner=subprocess.run):
     if operation not in ('enable','restore'): raise ValueError('Unknown driver setup operation.')

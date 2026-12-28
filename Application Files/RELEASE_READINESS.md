@@ -1,4 +1,10 @@
-# System Harbour v1.9.0-beta.37 — pre-RC readiness
+# System Harbour v1.9.0-beta.38 — pre-RC readiness
+
+## GitHub updates
+
+Choose **Settings → Updates → Check for updates**. Read the release notes, then choose **Download and verify**. After stopping tests, closing the GPU administrator session and verifying factory cooling, confirm and select **Install and restart**. The updater checks published SteamOS packages, including beta releases. It ignores repository commits, draft releases and older versions. The first installation of beta.38 still needs the ZIP installer. No separate GitHub account or administrator prompt is needed for the application update itself.
+
+The current installer checks a fixed set of application files and the version in three locations. A release with a changed file layout requires a manual installation. When GitHub is offline, keep the current version and check again later. A file replacement error triggers an attempt to restore the previous files. For an interrupted installation or a failure to launch, retain a known-good ZIP for recovery. The updater leaves dependencies and privileged helpers alone. Review Authorisation if an updated GPU helper is required.
 
 ## Local maintenance
 
@@ -17,7 +23,7 @@ Stop all active tests, verify factory cooling, and exit the application includin
 4. Measure whole application process-tree CPU/RAM at idle, startup, minimised and gaming. Historical demo benchmark results cover only the Python backend.
 5. Validate each device/firmware/driver combination. Keep existing experimental idle-only, supervised, time-limited cooling restrictions. Do not enable unattended cooling based on mock or gaming data alone.
 6. Test keyboard navigation, focus, contrast, scaling, screen readers and native layout; conduct independent security and dependency provenance review.
-7. Select licence, approve privacy notice, publish credits, establish owner-controlled repository and signed release process; no online updater is enabled.
+7. Select licence, approve privacy notice, publish credits, review repository access and establish a signed release process. The optional updater checks the GitHub asset SHA-256 digest. It does not independently authenticate a publisher signature.
 8. Run full regression suite and record results. RC.1 may be tagged only when owner accepts the remaining physical and distribution gates.
 
 ## Historical beta.25 automated evidence

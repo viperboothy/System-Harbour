@@ -1,3 +1,13 @@
+## v1.9.0-beta.38 — hardware recommendations and in-app updates
+
+- Use **Settings → Updates** to check public GitHub releases, read the notes and download a newer SteamOS build. The app checks the GitHub SHA-256 digest, ZIP contents, Python syntax and version before offering **Install and restart**. The previous installation is saved for rollback. Your profiles and preferences stay in place.
+- Finish tests, verify factory cooling and close the GPU administrator session before restarting. The update restart skips automatic GPU testing. Future updates require a published GitHub release with a compatible SteamOS ZIP. A new file layout may require the manual installer.
+
+- **Overview** and **System health** prioritise urgent readings and suggest what to check next. Paused cooling readings, incomplete RAM lighting detection and limited SMART access have separate guidance.
+- **GPU fan control** distinguishes an idle controller from a supervised profile that has stopped. A stop or reset still requires checking factory cooling before putting the GPU under load.
+- When AMD fan controls are missing, the app compares the saved driver setting with the running driver and the last startup time. If the setting was saved after startup, it recommends a restart. If the setting is still disabled after a restart, it directs you to diagnostics.
+- Viewing recommendations leaves fan settings, driver options and permissions unchanged. Physical fan response still needs checking on the target hardware.
+
 ## v1.9.0-beta.37 — repair missing RAM lighting
 
 - If OpenRGB sees the graphics card but the RAM has disappeared, open **Settings → Lighting → Automatic RGB setup**. Choose **Repair RAM RGB** or use **Set up RGB automatically**. For a supported kit, the app checks the motherboard connection and offers an access repair when needed. Save your work before approving a live scan. The repair leaves saved lighting settings, including **Off**, unchanged.

@@ -1,3 +1,12 @@
+## v1.9.0-beta.38 — in-app updates and contextual recommendations
+
+Use an isolated installation to test **Settings → Updates** with a newer release fixture, no update, an offline connection, an altered ZIP and an older build. Confirm checking and downloading leave the running installation alone. Exercise active cooling and overlapping operations using fixtures. Confirm they prevent installation. Check the restart, saved rollback snapshot, retained profiles and disabled automatic GPU start after updating. Verify the SteamOS desktop window and tray separately.
+
+1. Use fixtures for elevated temperatures, a stopped pump and missing RAM access on a supported kit. Confirm urgent cooling advice appears ahead of setup tips in **Overview** and **System health**. Restore the readings and check that the advice updates. Never interrupt real cooling to reproduce a fault.
+2. With no editable AMD fan curve, compare a saved option newer than the current boot with one that predates it. With OverDrive disabled, only the newer option should prompt a restart. Check unreadable settings, conflicting options and a non-AMD card separately. Confirm the app avoids a definite restart recommendation in those cases.
+3. Compare an untouched GPU profile, an active supervised profile, stale telemetry and a completed stop or reset. Check that factory cooling is never inferred from fan speed alone. Repeat with Zero RPM enabled and switch the selected GPU to check which card the advice describes.
+4. Pause live readings and inspect the cooler guidance, then resume. Use fixtures for incomplete RAM detection, a missing SMART utility and a drive with denied SMART access. Confirm the advice fits the reported condition and viewing it starts no repair, hardware test or administrator prompt.
+
 ## v1.9.0-beta.37 — RAM access and detection
 
 1. On the matched SteamOS system, save your work and note the current lighting profile, detected modules and GPU. With RAM access missing, check that startup and diagnostics leave permissions unchanged. In **Settings → Lighting → Automatic RGB setup**, cancel **Repair RAM RGB** at the desktop prompt and verify that no scan starts.
