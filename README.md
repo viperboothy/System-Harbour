@@ -4,7 +4,9 @@
 
 System Harbour is a desktop fan controller for SteamOS. View temperatures and fan speeds, customise cooling profiles and manage lighting on compatible hardware.
 
-## 1.9.0-beta.43 for SteamOS
+## 1.9.0-beta.44 for SteamOS
+
+Beta.44 adds a separately approved liquidctl environment for compatible SteamOS installations. Use **Settings → Diagnostics → Check installed dependencies** to review the driver, then **Open existing repair tools** if needed. The app update leaves optional dependencies alone.
 
 **Before updating**, save recordings and back up profiles. Stop all tests, check factory cooling and close the GPU administrator session. If permanent GPU authorisation is installed, the changed helper requires a one-off **Settings → Authorisation → Repair / update** before GPU control. The updater leaves system permissions alone.
 
@@ -21,7 +23,7 @@ Use **Quick view** to check temperatures and review a saved profile. **System he
 
 ## Try the beta
 
-1. Download the [System Harbour SteamOS ZIP](https://github.com/viperboothy/System-Harbour/releases/tag/v1.9.0-beta.43) and extract the entire archive in SteamOS Desktop Mode.
+1. Download the [System Harbour SteamOS ZIP](https://github.com/viperboothy/System-Harbour/releases/tag/v1.9.0-beta.44) and extract the entire archive in SteamOS Desktop Mode.
 2. Keep both desktop launchers beside the Application Files folder. Open **Install System Harbour**, then **Run System Harbour**. Review any prompts for dependencies or device permissions.
 3. Check that the displayed hardware and sensor readings match your PC before applying changes.
 

@@ -698,6 +698,12 @@ class Handler(BaseHTTPRequestHandler):
                     if data.get('confirmed') is not True: raise ValueError('Explicit history deletion confirmation required.')
                     from storage_history import clear
                     clear(c.config,c.demo); result={'history':[]}
+                elif op=='dependency_check':
+                    from reliability import dependency_status
+                    from rgb_install import check_smbus
+                    result={'dependencies':dependency_status(c)}
+                    if c.binary and not c.demo:
+                        result['dependencies']['USB driver environment']=check_smbus(c.binary)['output']
                 elif op=='summary': result=validation_summary(data.get('report',{}))
                 elif op=='thermal_lighting': result=self.server.thermal_lighting.request(data.get('settings',{}),p,c)
                 else: raise ValueError('Unknown reliability operation.')
@@ -889,7 +895,8 @@ def main():
         except (OSError,ValueError,TypeError) as e: restore_status='Backup restore failed: '+str(e)
         if restore_status: print(restore_status,flush=True)
     controller = PortableController(args.cli, demo=args.demo, sudo_fallback=args.sudo_fallback)
-    if args.sudo_fallback and not args.demo and controller.sudo and not args.no_auth and sys.stdin.isatty():
+    if (args.sudo_fallback and not args.demo and controller.sudo and not args.no_auth
+            and controller.binary=='/usr/bin/liquidctl' and sys.stdin.isatty()):
         print('System Harbour: authenticate sudo in this terminal if prompted.', flush=True)
         if subprocess.run([controller.sudo, '-v']).returncode != 0:
             print('Authentication failed; diagnostics remain available.', flush=True)

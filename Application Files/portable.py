@@ -65,6 +65,10 @@ def rgb_effects(name):
 
 def find_liquidctl():
     candidates=[Path.home()/'.local/share/nzxt-rgb-controller/venv/bin/liquidctl',Path.home()/'liquidctl-env/bin/liquidctl',Path.home()/'.local/bin/liquidctl']
+    from rgb_install import managed_liquidctl
+    current=managed_liquidctl(Path.home()/'.local/share/nzxt-rgb-controller')
+    if current:
+        candidates.insert(0,current)
     found=shutil.which('liquidctl')
     if found: candidates.append(Path(found))
     for p in candidates:
@@ -249,7 +253,17 @@ class PortableController(Controller):
         return reports
 
     def execute(self,args):
-        cmd=[*([shutil.which('sudo'),'-n'] if self.sudo_fallback and shutil.which('sudo') else []),self.binary,*args]
+        cmd=[self.binary,*args]
+        if self.sudo_fallback and self.binary:
+            # Never hand a home-directory Python entry point to sudo.
+            try:
+                trusted=Path(self.binary).resolve(strict=True)
+                if trusted!=Path('/usr/bin/liquidctl') or any(
+                        n.stat().st_uid or n.stat().st_mode & 0o022 for n in (trusted,*trusted.parents)):
+                    raise ValueError()
+            except (OSError,ValueError,RuntimeError):
+                return dict(ok=False,command='Device access',output='User-installed liquidctl cannot run as root. Use normal device permissions and restart without sudo fallback.')
+            cmd=['/usr/bin/sudo','-n',str(trusted),*args]
         label=shlex.join([str(x) for x in cmd]);
         if not self.binary: return dict(ok=False,command='liquidctl '+shlex.join(args),output='Liquidctl not found. Open Setup → Install liquidctl.')
         try:
@@ -626,7 +640,10 @@ class PortableController(Controller):
         if not self.demo:
             self.binary=find_liquidctl()
             reports.append(dict(ok=bool(self.binary),command='Liquidctl location',output=self.binary or 'Missing or broken; use Install liquidctl.'))
-            if self.binary: reports.append(self.execute(['--version']))
+            if self.binary:
+                reports.append(self.execute(['--version']))
+                from rgb_install import check_smbus
+                reports.append(check_smbus(self.binary))
             try:
                 p=subprocess.run(['bash','-ic','builtin alias nzxt-rgb; builtin alias nzxt-kraken'],stdin=subprocess.DEVNULL,capture_output=True,text=True,errors='replace',timeout=8)
                 found={}

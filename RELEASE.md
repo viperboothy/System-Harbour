@@ -1,6 +1,16 @@
-# System Harbour v1.9.0-beta.43
+# System Harbour v1.9.0-beta.44
 
-This prerelease includes the beta.40, beta.41 and beta.42 development stages. The first run can initialise devices and apply startup settings. Choose an idle time, save work and check for competing controllers. Stop tests and confirm factory cooling before an update. Existing permanent GPU authorisation needs a one-off **Settings → Authorisation → Repair / update** if you want to continue using it. Review the administrator prompt. If unsure, leave control off.
+This prerelease includes the beta.40, beta.41, beta.42 and beta.43 development stages. The first run can initialise devices and apply startup settings. Choose an idle time, save work and check for competing controllers. Stop tests and confirm factory cooling before an update. Existing permanent GPU authorisation needs a one-off **Settings → Authorisation → Repair / update** if you want to continue using it. Review the administrator prompt. If unsure, leave control off.
+
+## Check or repair the USB driver
+
+The app update does not install new Python packages, change device permissions or select a new driver by itself. If an existing installation reports missing SMBus methods, check the driver environment separately. The check does not open a hardware bus. OpenRGB RAM controls have their own permissions and SDK.
+
+1. Save your work and profiles, stop hardware tests and verify factory cooling. In **Settings → Diagnostics**, select **Check installed dependencies**. Choose **Open existing repair tools** to see the hardware setup actions.
+2. Choose **Update liquidctl** only if you intend to stage a driver. Review the separate prompt. Standard x86-64 SteamOS with CPython 3.14 uses checked PyPI files, a private environment and the OS-provided SMBus and CRC modules. Other platforms use the standard installer and may require build tools. No administrator rights are required for driver setup.
+3. If the check fails, keep the working driver. Review network access, available space and SteamOS package compatibility. Avoid dummy modules and do not disable the SteamOS read-only system. Older user environments are left intact.
+4. When ready for potential lighting changes, scan again and check the installation. Older software cannot select this new environment. Before rolling back to beta.43 or earlier, check that a previous working installation is available. Fully exit, verify factory cooling and run `bash ~/.local/share/nzxt-rgb-controller/setup.sh previous` to return to legacy driver selection. The managed files stay on disk. Review device selection before applying anything.
+5. Generated shell aliases use normal user permissions. The optional legacy sudo fallback refuses home-folder drivers. Use device permissions where appropriate. Inspect any existing aliases separately before use.
 
 ## First run and independent lights
 

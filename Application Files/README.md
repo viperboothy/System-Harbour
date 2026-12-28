@@ -1,3 +1,7 @@
+## v1.9.0-beta.44 · Verified SteamOS dependency setup
+
+Includes the beta.43 lighting, profiles and cooling changes. Optional liquidctl setup now checks the real SMBus interface and uses a separate environment on supported SteamOS Python 3.14 systems. No existing dependencies are replaced by the application update. Users of permanent GPU authorisation upgrading from beta.39 still need to review Repair / update before GPU control.
+
 ## v1.9.0-beta.43 · Independent lighting, safer tests and profile recovery
 
 Includes beta.40 through beta.42. Back up profiles before updating. End all active tests and verify factory cooling. The GPU helper has changed since beta.39. If you use permanent GPU authorisation, review Settings → Authorisation → Repair / update before using GPU control. See Settings → Hardware for timed tests and Settings → Profiles for independent startup and screen options. Verify physical responses yourself. GPU control remains experimental and supervised.

@@ -111,6 +111,9 @@ def _snapshot_version(source):
 def check_profile_compatibility(config, version):
     """Never hand new targeting rules to an older writer that ignores them."""
     match=re.fullmatch(r'1\.9\.0-beta\.([0-9]{1,9})',version or '')
+    current=paths()[0]/'liquidctl-envs'/'current'
+    if (current.is_symlink() or current.exists()) and (not match or int(match[1])<44) and not re.fullmatch(r'1\.9\.0(?:-rc\.[0-9]+)?',version or ''):
+        raise ValueError('Older builds cannot select the managed liquidctl environment. Review the previous driver before using setup.sh previous.')
     # A missing version (legacy CLI snapshot) must receive the strictest checks.
     if (match and int(match[1])>=42) or re.fullmatch(r'1\.9\.0(?:-rc\.[0-9]+)?',version or ''):
         return

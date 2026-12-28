@@ -48,6 +48,12 @@ async function main(){
   }
   assert.ok(pages.length>=11);
   console.log('Opened',pages.length,'settings panes');
+  await page.locator('[data-settings-page="developer"]').click();
+  await click('dependencyCheck');
+  await page.waitForFunction(()=>$('dependencyText').textContent.includes('liquidctl · Simulation'));
+  await click('dependencyRepair');
+  assert.equal(await page.locator('#updateCli').isVisible(),true);
+  assert.equal(await page.evaluate(()=>document.activeElement.id),'hardwareDiagnosticsSettings');
   await page.keyboard.press('Escape');
   await page.locator('#extraLighting > summary').click();
   const info=()=>page.evaluate(()=>({options:Array.from($('individualLightingDevice').options,x=>x.value),state:$('individualLightingPreview').textContent,policy:$('lightingPolicy').value,disabled:$('individualBrightness').disabled,selected:selectedProfileName(),apply:$('apply')?.disabled}));

@@ -1,4 +1,6 @@
-# System Harbour v1.9.0-beta.43 · prerelease
+# System Harbour v1.9.0-beta.44 · prerelease
+
+Beta.44 passed 1,012 automated tests on each of two Python installations. The new USB driver setup is separate from the app update. A clean CPython 3.14 test verified the installed driver and its dependency metadata on SteamOS. Real-device response still needs observation.
 
 Beta.40 passed 934 automated checks, beta.41 passed 960 and beta.42 passed 977. Follow-up testing covers interrupted lighting restoration, older rollback formats and cooling consent. See the repository development checklist for stage evidence.
 

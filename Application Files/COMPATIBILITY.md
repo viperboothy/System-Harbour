@@ -1,4 +1,4 @@
-# Compatibility matrix — 1.9.0-beta.43
+# Compatibility matrix — 1.9.0-beta.44
 
 Feature-level status, not certification. Runtime detection, permissions and device validation take precedence. Read-only discovery on one SteamOS desktop confirmed devices and some sensors. Physical control checks remain open.
 

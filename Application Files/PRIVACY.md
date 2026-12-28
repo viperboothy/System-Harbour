@@ -19,3 +19,5 @@ Opening **Settings → Updates** reads local release notes. **Check for updates*
 The app holds the ZIP in memory and uses temporary files for validation. Installation saves a local rollback snapshot. Restoring a snapshot replaces application files and retains the current profiles. The optional dependency installer can download third-party software when authorised. Third-party applications have separate policies.
 
 Uninstalling retains local configuration, backups, snapshots, optional dependencies and any system permission changes. Review these separately before deleting them.
+
+Optional driver setup on supported SteamOS systems requests package metadata from PyPI and downloads the pinned files from its file servers. These requests disclose network information and package choices. Previous local driver environments are kept when a new one is selected. They are separate from app rollback snapshots.

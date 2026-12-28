@@ -1,4 +1,4 @@
-## v1.9.0-beta.43 · supervised checks still required
+## v1.9.0-beta.44 · supervised checks still required
 
 Use an idle machine. Obtain the operator’s agreement before each visible change. Review target, expected output, countdown, cancellation and recovery first. Never alter a busy or remotely unattended cooling system.
 

@@ -20,10 +20,10 @@
 | 15 | Both DIMMs and exact repair limits, retain Off and manual stop | Two endpoints detected. Physical output, repair, cold boot and resume untested |
 | 16 | Prioritised recommendations, evidence, duplicate clearing, SMART cache age and permission failure | Done in software. Real drive failure and administrator denial untested |
 | 17 | Timed event history, trigger, target, retries, sanitised copy | Done in software. Review exported text before sharing |
-| 18 | GitHub discovery, incomplete/offline checks, SHA-256, install, restart, stopped recording protection | Isolated checks passed. Public package verification follows publication. Native restart untested |
+| 18 | GitHub discovery, incomplete/offline checks, SHA-256, install, restart, stopped recording protection | Beta.43 public package, older updaters and live upgrade verified. Recheck each new public asset |
 | 19 | Rollback chooser, interrupted switch, first-launch checks, backup retention and manual recovery | Done in isolation. Power interruption and native recovery untested |
 | 20 | Single Settings, diagnostics, focus, scaling, accessible controls, keyboard, controller, visible test warnings and cancellation | Demo browser passed. Native scaling, gamepad, tray and exhaustive interaction review open |
-| 21 | CPU, memory and polling at startup, idle, minimised, switching and gaming | Measured in demo. Native idle, minimise, USB traffic and games untested |
+| 21 | CPU, memory and polling at startup, idle, minimised, switching and gaming | Demo and short desktop sample complete. Controlled idle, minimise, USB traffic and games untested |
 | 22 | Stage regression suites, demo browser and updater tests, record failures and skips separately | Done for beta.40 through beta.43. Repeat for later builds |
 | 23 | AM5 + available AM4, pump, hub, DIMMs, GPU, fan and LCD, real games and tray, reboot, suspend, recovery | Read-only detection completed on one system. Blocked for disruptive tests pending consent. Other platforms untested |
 | 24 | Isolated clean install, beta.38 and beta.39 upgrades, backups, restore, rollback, uninstall | Done in isolation including graphic and file permissions. Native install and full service lifecycle untested |
@@ -34,7 +34,7 @@
 | 29 | Evidence-based workload comparisons, no unsolicited hardware changes | Workload advice implemented in software. Real game comparison untested |
 | 30 | Comparable local history, retention and deletion | Local history and retention controls implemented. Long-term soak untested |
 | 31 | Distinguish detected, monitored and physically verified support per family | Matrix updated. No additional physical support claims |
-| 32 | Manual updates, optional automatic notifications and channel preferences | Done in software. Verify published build on beta channel |
+| 32 | Manual updates, optional automatic notifications and channel preferences | Done for beta.43 on beta channel. Stable ignores prereleases |
 | RC | Complete feature, security, upgrade, performance and physical evidence, no major faults | Blocked pending evidence |
 | Stable | Review release readiness and obtain separate explicit publication approval | Blocked |
 
@@ -64,3 +64,9 @@ Headless Chromium opened all eleven settings panes and checked labels, narrow la
 - From the repository root run `node qa/browser.cjs` with Playwright and Chromium, then `python3 -B qa/performance.py` for a synthetic backend sample.
 - Run `python3 qa/upgrade.py HEAD` in a full clone. Add `--published` only when HEAD is the public release commit and the SteamOS ZIP is ready. The older updater checks GitHub, downloads and validates the package. The harness compares the full set of extracted bytes with a local archive before the isolated switch.
 - Record the published digest, native results and failed or missed checks separately. A beta is not an unattended cooling qualification. Do not promote to a release candidate while the native safety and release checks above remain open.
+
+## Beta.43 public verification and beta.44
+
+The published beta.43 ZIP matched its Git tag. Both beta.38 and beta.39 found, downloaded, verified and installed it under isolated homes. The live upgrade also matched all 39 files, retained profiles, created a rollback snapshot and restarted. The versioned GPU helper remained separate.
+
+During the dependency review, a working liquidctl version command masked incomplete SMBus support. Beta.44 adds a method check, an isolated SteamOS installer and legacy selection recovery. The first browser run also exposed a collapsed repair section. Tests now operate the repair shortcut and verify the intended action is visible. Clean driver setup, cancellation, checksums, dependency validation, command version, Kraken source verification, reinstall and previous driver selection were tested in a temporary home on SteamOS. No new physical control qualification is claimed.
