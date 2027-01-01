@@ -65,19 +65,59 @@ def rgb_effects(name):
 
 def find_liquidctl():
     candidates=[Path.home()/'.local/share/nzxt-rgb-controller/venv/bin/liquidctl',Path.home()/'liquidctl-env/bin/liquidctl',Path.home()/'.local/bin/liquidctl']
-    from rgb_install import managed_liquidctl
+    from rgb_install import managed_liquidctl, driver_ready
     current=managed_liquidctl(Path.home()/'.local/share/nzxt-rgb-controller')
     if current:
         candidates.insert(0,current)
     found=shutil.which('liquidctl')
     if found: candidates.append(Path(found))
     for p in candidates:
+        if not driver_ready(p):continue
         if p.is_file() and os.access(p,os.X_OK):
             try:
                 probe=subprocess.run([str(p),'--version'],stdin=subprocess.DEVNULL,capture_output=True,timeout=8)
                 if probe.returncode==0: return str(p.absolute())
             except (OSError,subprocess.TimeoutExpired): pass
     return None
+
+OPTIONAL_ERRORS = (OSError, ValueError, RuntimeError, ImportError, AttributeError, TypeError,
+                   KeyError, IndexError, subprocess.SubprocessError)
+
+
+class UnavailableRGB:
+    """Keep telemetry usable if the optional RGB integration cannot open."""
+    inventory = None
+    stopped_by_user = True
+    message = 'OpenRGB unavailable. Check optional dependencies before retrying.'
+
+    def __init__(self):
+        self.devices = []
+        self.manager = self
+
+    def stop(self):
+        pass
+
+    def connection_health(self):
+        return 'Unavailable'
+
+    def state(self):
+        return dict(capability='unavailable',devices=[],pending_lighting=[],message=self.message,
+                    installed=False,inventory=None,setup_status='unavailable',automatic_plan=[],
+                    backend={},backend_version=None,connection_status=self.connection_health())
+
+    def action(self, action, settings):
+        return [dict(ok=False, command='OpenRGB', output=self.message)]
+
+    def diagnostics(self):
+        return self.message
+
+
+def optional_liquidctl():
+    try:
+        return find_liquidctl()
+    except OPTIONAL_ERRORS:
+        return None
+
 
 class PortableController(Controller):
     def __init__(self, *args, sudo_fallback=False, **kwargs):
@@ -86,9 +126,12 @@ class PortableController(Controller):
         from cooling_tools import FanTests, RadiatorBoost
         self.fan_tests=FanTests()
         self.radiator_boost=RadiatorBoost(self)
-        self.binary=None if self.demo else find_liquidctl()
-        from external_rgb import ExternalRGB
-        self.external=ExternalRGB(self.demo)
+        self.binary=None if self.demo else optional_liquidctl()
+        try:
+            from external_rgb import ExternalRGB
+            self.external=ExternalRGB(self.demo)
+        except OPTIONAL_ERRORS:
+            self.external=UnavailableRGB()
         if not self.demo: self.external.ram_cache=self.config/'ram-inventory.json'
         self.lcd_repair_enabled=False
         self.lcd_image_options=(0,False)
@@ -115,46 +158,52 @@ class PortableController(Controller):
         self.compatibility_entries=None
         self.compatibility_snapshot=None
         self.devices=[]; self.selected={r:None for r in ROLES}; self.scanned=False; self.scan_ok=False
+        self.sensor_generation=0
         self.available=bool(self.binary or self.demo or self.override)
         self.profile={}; self.path=self.config/'unselected-profile.json'
+        self.startup_blocked=''
         self.startup_done=False
         self.startup_reports=[]
         self.external_startup_done=False
         self.master_path=self.config/('demo-master-lighting.json' if self.demo else 'master-lighting.json')
         self.master_lighting=None
+        from reliability import read_json, SETTINGS_FILES
         try:
-            saved=json.loads(self.master_path.read_text())
+            saved=read_json(self.master_path,SETTINGS_FILES['master-lighting.json'])
             if isinstance(saved,dict) and isinstance(saved.get('color'),str) and re.fullmatch(r'[0-9a-fA-F]{6}',saved['color']) and type(saved.get('brightness')) is int and 0<=saved['brightness']<=100 and type(saved.get('off')) is bool:
                 self.master_lighting=saved
                 if saved.get('effect','fixed') not in MASTER_EFFECTS: self.master_lighting.pop('effect',None)
-        except (OSError,ValueError): pass
+        except (OSError,ValueError,RecursionError): pass
         self.dashboard_path=self.config/('demo-dashboard.json' if self.demo else 'dashboard.json')
         self.dashboard_lock=threading.Lock()
         self.dashboard_visibility={k:True for k in DASHBOARD_PANELS}
         try:
-            saved=json.loads(self.dashboard_path.read_text())
+            saved=read_json(self.dashboard_path,SETTINGS_FILES['dashboard.json'])
             if isinstance(saved,dict):
                 self.dashboard_visibility.update({k:saved[k] for k in DASHBOARD_PANELS if type(saved.get(k)) is bool})
-        except (OSError,ValueError): pass
+        except (OSError,ValueError,RecursionError): pass
         self.dashboard_ui_path=self.config/('demo-dashboard-ui.json' if self.demo else 'dashboard-ui.json')
         self.dashboard_ui={'autoHide':True}
-        self.dashboard_ui_keys={'autoHide','open.extraLighting',*('open.'+k for k in DASHBOARD_PANELS)}
+        disclosures=(*DASHBOARD_PANELS, 'extraLighting', 'diagnosticOverview',
+                     'workloadPanel', 'timelinePanel', 'notificationPanel', 'validationPanel')
+        self.dashboard_ui_keys={'autoHide','compactRail',*('open.'+k for k in disclosures)}
         try:
-            saved=json.loads(self.dashboard_ui_path.read_text())
+            saved=read_json(self.dashboard_ui_path,SETTINGS_FILES['dashboard-ui.json'])
             if isinstance(saved,dict): self.dashboard_ui.update({k:v for k,v in saved.items() if k in self.dashboard_ui_keys and type(v) is bool})
-        except (OSError,ValueError): pass
+        except (OSError,ValueError,RecursionError): pass
         self.control_preferences_path=self.config/('demo-controls.json' if self.demo else 'controls.json')
         self.control_preferences={}
         try:
-            self.control_preferences=self.validate_control_preferences(json.loads(self.control_preferences_path.read_text()))
-        except (OSError,ValueError): pass
+            self.control_preferences=self.validate_control_preferences(read_json(self.control_preferences_path,SETTINGS_FILES['controls.json']))
+        except (OSError,ValueError,TypeError,RecursionError): pass
         self.startup_path=self.config/('demo-startup.json' if self.demo else 'startup.json')
+        self.setup_pending=False
         self.startup_options={'initialize':True,'openrgb':True,'lcd_repair':False}
         try:
-            saved=json.loads(self.startup_path.read_text())
+            saved=read_json(self.startup_path,SETTINGS_FILES['startup.json'])
             if isinstance(saved,dict):
                 self.startup_options.update({k:saved[k] for k in self.startup_options if type(saved.get(k)) is bool})
-        except (OSError,ValueError): pass
+        except (OSError,ValueError,RecursionError): pass
 
     @staticmethod
     def validate_control_preferences(options):
@@ -187,6 +236,10 @@ class PortableController(Controller):
             if updated!=self.control_preferences or not self.control_preferences_path.is_file():
                 ManagedRGB.atomic_json(self.control_preferences_path,updated)
                 self.control_preferences=updated
+            if self.setup_pending and options.get('setupCompleted') is True:
+                # Only release the detector after Finish is durable. Startup
+                # hardware actions remain consumed for this process.
+                self.setup_pending=False
             return updated.copy()
 
     def save_dashboard(self,options):
@@ -254,6 +307,9 @@ class PortableController(Controller):
 
     def execute(self,args):
         cmd=[self.binary,*args]
+        from rgb_install import driver_ready
+        if self.binary and not driver_ready(self.binary):
+            return dict(ok=False,command='Device access',output='Driver setup unfinished. Complete setup before using this driver.')
         if self.sudo_fallback and self.binary:
             # Never hand a home-directory Python entry point to sudo.
             try:
@@ -279,6 +335,8 @@ class PortableController(Controller):
     def choose(self,role,name):
         if role not in ROLES or (name is not None and name not in [d['name'] for d in self.choices(role)]): raise ValueError('Select a detected compatible device.')
         if self.selected[role]==name: return
+        if role in ('nzxt-kraken','nzxt-fan-hub'):
+            self.sensor_generation+=1
         self.selected[role]=name
         if role=='nzxt-rgb':
             self.initialized=False; self.profile={}
@@ -303,7 +361,7 @@ class PortableController(Controller):
 
     def scan(self):
         self.lcd_repair_enabled=False
-        self.binary=None if self.demo else find_liquidctl()
+        self.binary=None if self.demo else optional_liquidctl()
         self.available=bool(self.binary or self.demo or self.override)
         if self.demo:
             result=dict(ok=True,command='DEMO liquidctl list',output='Device #0: NZXT 2023 RGB Controller\nDevice #1: NZXT Kraken 2024 Elite RGB\nDevice #2: NZXT RGB & Fan Controller (3+6 channels)')
@@ -419,7 +477,7 @@ class PortableController(Controller):
             self.lcd_saved_status='Saved display could not be restored; reapply or check Diagnostics.'
             reports.append(dict(ok=False,command='Restore saved LCD display',output=str(e)))
 
-    def profile_screen(self,display,changes,expected_edit,resumed=False,*,allow_static=False):
+    def profile_screen(self,display,changes,expected_edit,resumed=False,*,allow_static=False,expected_connection=None):
         """Apply only approved saved screen settings. Never initialise or persist an image. Static uploads require separate opt-in.
 
         The normal user command path already takes self.lock. Run the same validated LCD
@@ -431,6 +489,9 @@ class PortableController(Controller):
         if not self.lock.acquire(timeout=0.75):
             return all_results('busy','Kraken is busy.')
         try:
+            if expected_connection is not None and (expected_connection!=self.lcd_reconnect_id
+                    or self._lcd_test or changes!={'brightness'}):
+                return all_results('skipped','Brightness session changed.')
             if expected_edit!=self.lcd_edit_id:
                 return all_results('skipped','Kraken selection or display changed.')
             if self.selected.get('nzxt-kraken')!=display['device']:
@@ -664,6 +725,8 @@ class PortableController(Controller):
     def repair(self,kind):
         if kind not in ('install','update','aliases','permissions'): raise ValueError('Unknown setup option.')
         if self.demo: return [dict(ok=True,command='DEMO setup',output='No changes made in demo mode.')]
+        if self.fan_tests.active or self.radiator_boost.active or self.radiator_boost.recovery_ok is False:
+            raise ValueError('Finish the fan test and verify cooling before opening setup.')
         if kind=='aliases' and not self.binary: raise ValueError('Install liquidctl first.')
         terminal=shutil.which('konsole')
         if not terminal: return [dict(ok=False,command='Open setup terminal',output='Konsole not found. Run: '+shlex.join(['bash',str(ROOT/'setup.sh'),kind,self.binary or '',self.selected['nzxt-rgb'] or 'RGB Controller',self.selected['nzxt-kraken'] or 'Kraken']))]
@@ -684,6 +747,7 @@ class PortableController(Controller):
                 if not name:
                     readings[role] = {'device': None, 'ok': False, 'values': {}, 'error': 'No compatible device selected.'}
                     continue
+                sampled_at=time.time()
                 if self.demo and role == 'nzxt-fan-hub':
                     r = {'ok': True, 'output': 'Fan 1 speed 650 rpm\nFan 2 speed 720 rpm\nFan 3 speed 0 rpm'}
                 else:
@@ -704,22 +768,27 @@ class PortableController(Controller):
                         values['fan'+channel] = int(rpm)
                 readings[role] = {'device': name, 'ok': bool(r['ok'] and values), 'values': values,
                     'error': '' if r['ok'] and values else ('No supported sensor readings in status output.' if r['ok'] else raw[:500]),
-                    'timestamp': time.time()}
-            return {'busy': False, 'readings': readings}
+                    'timestamp': sampled_at}
+            return {'busy': False, 'readings': readings,'sensor_generation':self.sensor_generation}
         finally:
             self.live_poll = False
             self.lock.release()
 
     def details(self):
-        from hardware_capabilities import nzxt_features
+        from hardware_capabilities import nzxt_features, device_catalogue
         from cooler_adapters import discovery
-        external=self.external.state()
+        try:
+            external=self.external.state()
+        except OPTIONAL_ERRORS:
+            external=UnavailableRGB().state()
         features=nzxt_features(self.devices,self.scan_ok)
         features['external_rgb']=external['capability']
-        return dict(compatible_coolers=discovery(self.compatibility_entries or []),cooler_scan_complete=self.compatibility_entries is not None,capabilities=features,devices=self.devices,selected=self.selected.copy(),scanned=self.scanned,scan_ok=self.scan_ok,rgb_targets=self.rgb_targets(),rgb_effects=rgb_effects(self.selected.get('nzxt-rgb')),binary=self.binary,portable=True,external=external,lcd_repair_enabled=self.lcd_repair_enabled,startup_options=self.startup_options.copy(),startup_done=self.startup_done,external_startup_done=self.external_startup_done,master_lighting=self.master_lighting,dashboard_visibility=self.dashboard_visibility.copy(),dashboard_ui=self.dashboard_ui.copy(),control_preferences=self.control_preferences.copy())
+        return dict(sensor_generation=self.sensor_generation,setup_pending=self.setup_pending,
+                    device_catalogue=device_catalogue(self.devices,external),compatible_coolers=discovery(self.compatibility_entries or []),cooler_scan_complete=self.compatibility_entries is not None,capabilities=features,devices=self.devices,selected=self.selected.copy(),scanned=self.scanned,scan_ok=self.scan_ok,rgb_targets=self.rgb_targets(),rgb_effects=rgb_effects(self.selected.get('nzxt-rgb')),binary=self.binary,portable=True,startup_blocked=self.startup_blocked,external=external,lcd_repair_enabled=self.lcd_repair_enabled,startup_options=self.startup_options.copy(),startup_done=self.startup_done,external_startup_done=self.external_startup_done,master_lighting=self.master_lighting,dashboard_visibility=self.dashboard_visibility.copy(),dashboard_ui=self.dashboard_ui.copy(),control_preferences=self.control_preferences.copy())
 
     def state(self):
-        state=super().state(); state.update(self.details()); return state
+        state=super().state(); state.update(self.details())
+        return state
 
     def compatibility_action(self, options):
         from cooler_adapters import LiquidctlReader, simulation, snapshot, report_view
@@ -766,18 +835,26 @@ class PortableController(Controller):
         return self._dispatch(action,settings)
 
     def _dispatch(self,action,settings):
+        if action=='external_apply' and isinstance(settings,dict) and 'led_colors' in settings:
+            raise ValueError('Review individual LEDs in RGB Studio.')
+        if self.startup_blocked and action in ('startup','external_startup'):
+            if action=='startup': self.startup_done=True
+            else: self.external_startup_done=True
+            return dict(self.state(),ok=False,results=[dict(ok=False,command='Startup',output=self.startup_blocked)])
+        if self.startup_blocked and action in ('control_preferences','dashboard_ui_preferences','dashboard_preferences','startup_preferences'):
+            raise ValueError(self.startup_blocked)
         if action=='compatibility': return self.compatibility_action(settings)
         if action in ('fan_calibrate','motherboard_boost','radiator_boost_start','radiator_boost_stop'):
             from cooling_tools import calibrate,motherboard_boost
             options=settings or {}
-            if action=='radiator_boost_start': return {'ok':True,**self.radiator_boost.start(options)}
+            if action=='radiator_boost_start': return {'ok':True,**self.radiator_boost.start(options,cancel=self.fan_tests.cancel)}
             if action=='radiator_boost_stop':
                 state=self.radiator_boost.stop(); return {'ok':not state['active'] and state['recovery_ok'] is not False,**state}
             with self.lock:
                 if self.radiator_boost.active: raise ValueError('Stop CPU radiator test first.')
                 if action=='fan_calibrate': return calibrate(self,options,cancel=self.fan_tests.cancel)
                 if self.demo: raise ValueError('Motherboard testing requires real hardware.')
-                return motherboard_boost(options.get('id'),options.get('confirmed'))
+                return motherboard_boost(options.get('id'),options.get('confirmed'),cancel=self.fan_tests.cancel)
         if getattr(self,'radiator_boost',None) and self.radiator_boost.active and action=='cooling' and isinstance(settings,dict) and settings.get('mode')=='full':
             self.radiator_boost.stop()
         if getattr(self,'radiator_boost',None) and self.radiator_boost.active and action in ('cooling','kraken_init','static_nzxt_test','startup','scan','select_device','repair','diagnostics'):
@@ -821,7 +898,15 @@ class PortableController(Controller):
         # OpenRGB uses a separate, NZXT-excluded backend. Do not starve Kraken status
         # while downloading, waiting for the GUI, or starting the SDK.
         if action in EXTERNAL_ACTIONS:
-            return self._action(action,settings)
+            if isinstance(self.external,UnavailableRGB):
+                if action=='external_startup': self.external_startup_done=True
+                return dict(self.state(),ok=False,results=self.external.action(action,settings))
+            try:
+                return self._action(action,settings)
+            except OPTIONAL_ERRORS:
+                if action!='external_startup': raise
+                self.external_startup_done=True
+                return dict(self.state(),ok=False,results=UnavailableRGB().action(action,settings))
         with self.pending_lock: self.pending_actions+=1
         try: return self._action(action,settings)
         finally:
@@ -836,7 +921,13 @@ class PortableController(Controller):
             with self.lock:
                 if action=='startup':
                     if self.radiator_boost.active: raise ValueError('Stop CPU radiator test first.')
-                    results=self.startup()
+                    try:
+                        results=self.startup()
+                    except OPTIONAL_ERRORS:
+                        self.initialized=self.kraken_initialized=self.hub_fan_initialized=False
+                        self.startup_done=True
+                        self.startup_reports=results=[dict(ok=False,command='USB startup',
+                            output='USB startup failed. Check dependencies and device selection.')]
                 else:
                     # LCD approval is persisted only by a successful explicit repair enable.
                     if 'lcd_repair' in (settings or {}): raise ValueError('Use LCD repair controls to approve or disable repair.')

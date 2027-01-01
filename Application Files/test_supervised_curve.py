@@ -38,7 +38,10 @@ class CurveTransactionTests(unittest.TestCase):
         self.assertEqual(self.f.commands,[])
     def test_hold_requires_privileged_session(self):
         with self.assertRaisesRegex(ValueError,'supervised'):gpu.apply_firmware(self.f.f.pci,'curve_hold',self.spec)
-        with self.assertRaisesRegex(ValueError,'administrator'):gpu.request_fan_control({'confirmed':True,'operation':'curve_hold','pci':self.f.f.pci,'points':self.spec})
+        with patch.object(gpu,'systemwide_state',return_value='unknown'):
+            with self.assertRaisesRegex(ValueError,'Stop background'):gpu.request_fan_control({'confirmed':True,'operation':'curve_hold','pci':self.f.f.pci,'points':self.spec})
+        with patch.object(gpu,'systemwide_state',return_value='inactive'):
+            with self.assertRaisesRegex(ValueError,'administrator'):gpu.request_fan_control({'confirmed':True,'operation':'curve_hold','pci':self.f.f.pci,'points':self.spec})
 
 class CurveWatchTests(unittest.TestCase):
     def setUp(self):

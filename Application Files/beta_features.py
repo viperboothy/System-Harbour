@@ -212,6 +212,50 @@ def validate_devices(rows):
     return out
 
 
+def _studio_name(text):
+    if not isinstance(text,str) or not 1<=len(text)<=48 or not text.isprintable() or text!=text.strip():
+        raise ValueError('Choose a short, single-line name.')
+    return text.casefold()
+
+
+def validate_light_preset(value):
+    """Only portable visual values. Never include targets, approvals or commands."""
+    from game_profiles import lighting
+    if not isinstance(value,dict) or not isinstance(value.get('effect'),str) or set(value)!={'name','color','brightness','off','effect','palette'}:
+        raise ValueError('Invalid lighting preset.')
+    _studio_name(value['name'])
+    palette=value['palette']
+    if (not isinstance(palette,list) or not 1<=len(palette)<=16 or
+            any(not isinstance(c,str) or not re.fullmatch('[0-9a-fA-F]{6}',c) for c in palette)):
+        raise ValueError('Choose between one and sixteen RGB colours.')
+    return {**lighting(value),'name':value['name'],'palette':[c.lower() for c in palette]}
+
+
+def validate_lighting_workspace(value):
+    if not isinstance(value,dict) or set(value)!={'presets','groups','favourites'}:
+        raise ValueError('Invalid local lighting library.')
+    presets,groups,pinned=(value[k] for k in ('presets','groups','favourites'))
+    for rows in (presets,groups,pinned):
+        if not isinstance(rows,list) or len(rows)>64:
+            raise ValueError('Keep up to 64 entries per lighting collection.')
+    presets=[validate_light_preset(v) for v in presets]
+    for group in groups:
+        if not isinstance(group,dict) or set(group)!={'name','targets'}:
+            raise ValueError('Invalid local group.')
+        targets=group['targets']
+        if (not isinstance(targets,list) or not 1<=len(targets)<=64 or
+                not all(isinstance(k,str) for k in targets) or len(set(targets))!=len(targets)):
+            raise ValueError('Choose unique devices for each group.')
+        validate_devices({k:{'policy':'leave'} for k in targets})
+    for rows in (presets,groups):
+        if len({_studio_name(v['name']) for v in rows})!=len(rows):
+            raise ValueError('Choose distinct names for the saved entries.')
+    if (not all(isinstance(n,str) for n in pinned) or len(set(pinned))!=len(pinned)
+            or set(pinned)-{p['name'] for p in presets}):
+        raise ValueError('Choose favourites from saved presets.')
+    return dict(presets=presets,groups=groups,favourites=pinned)
+
+
 def scaled_colour(colour,level):
     return ''.join(f'{(int(colour[i:i+2],16)*level+50)//100:02x}' for i in (0,2,4))
 
@@ -365,6 +409,11 @@ class DeviceLighting:
                     if not status or not all(s.get('ok') for s in status):
                         state='failed'; reason='Command failed. Check connection and retry.'
                         failed[key]=cmd
+                        if temporary and key in self.last:
+                            # Keep the exact pre-blackout command available for
+                            # explicit restoration, but revoke current evidence.
+                            previous[key]=self.last[key]
+                            reason='Temporary command unconfirmed. Check the connection before restoring the prior lighting.'
                         # A partial SDK write or transport timeout can change
                         # the lights before reporting failure. A hub-wide
                         # command may have reached any port on this hub.
@@ -413,6 +462,25 @@ class DeviceLighting:
                 'sync_lcd_brightness':dashboard['lcd_brightness'],'lighting_report':report,
                 'lighting_generation':self.generation,'can_undo_lighting':bool(self.undo),'can_restore_lighting':bool(self.dark),'can_retry_lighting':bool(self.failed)}
 
+    def _address_leds(self, settings, selected, devices, plan):
+        """Manual Studio command only. Never migrate LED vectors into profile data."""
+        from rgb_sdk import validate_led_colours
+        if (not selected or settings.get('rgb_only') is not True or settings.get('led_confirmed') is not True
+                or not devices or len(devices)!=1 or len(plan)!=1):
+            raise ValueError('Review one lighting device before addressing its LEDs.')
+        key,_,cmd,_=plan[0]
+        row=devices[key]
+        if (not cmd or not key.startswith('sdk:') or row['policy']!='custom'
+                or not row['brightness'] or row['mode']!=cmd.get('mode')):
+            raise ValueError('Choose a compatible static mode and a nonzero brightness.')
+        with self.c.external_lock:
+            current=[d for d in self.c.external.devices if d.get('key')==key[4:] and d.get('usable')]
+            if len(current)!=1:
+                raise ValueError('Lighting device changed. Review again.')
+            colours=validate_led_colours(current[0],cmd['mode'],settings['led_colors'])
+        level=100 if 'brightness' in cmd else row['brightness']
+        cmd['led_colors']=[scaled_colour(c,level) for c in colours]
+
     def apply(self,settings,selected=False):
         from game_profiles import lighting
         from managed_rgb import ManagedRGB
@@ -424,6 +492,8 @@ class DeviceLighting:
         if selected and not devices:
             raise ValueError('Choose a lighting device.')
         plan=list(self._plan(master,devices))
+        if 'led_colors' in settings:
+            self._address_leds(settings,selected,devices,plan)
         results,targets,dashboard,_=self._batch(plan,save=True)
         level=0 if master['off'] else master['brightness']
         if not selected and not settings.get('rgb_only') and 'brightness' in settings:

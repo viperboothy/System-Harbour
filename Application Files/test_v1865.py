@@ -29,6 +29,48 @@ class DashboardConsistency(unittest.TestCase):
         with TemporaryDirectory() as d:
             c=PortableController(config=d,demo=True);self.assertFalse(c.state()['scan_ok']);c.scan();self.assertTrue(c.state()['scan_ok'])
 
+    def test_sensor_history_panel_persists_only_boolean_disclosure_state(self):
+        from portable import PortableController
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as d:
+            c=PortableController(config=d,demo=True)
+            key='open.timelinePanel'
+            for flag in (True,False):
+                c.action('dashboard_ui_preferences',{key:flag})
+                c=PortableController(config=d,demo=True)
+                self.assertIs(c.state()['dashboard_ui'][key],flag)
+            for setting in ({key:1},{'open.unlistedPanel':True}):
+                with self.assertRaises(ValueError):
+                    c.action('dashboard_ui_preferences',setting)
+
+    def test_compact_sidebar_is_a_separate_boolean_preference(self):
+        from portable import PortableController
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as d:
+            controller = PortableController(config=d, demo=True)
+            for compact in (True,False):
+                controller.action('dashboard_ui_preferences',{'compactRail':compact})
+                controller = PortableController(config=d, demo=True)
+                self.assertEqual(controller.state()['dashboard_ui'],{'autoHide':True,'compactRail':compact})
+            with self.assertRaises(ValueError):
+                controller.action('dashboard_ui_preferences',{'compactRail':'false'})
+
+    def test_health_panel_preferences_are_independent_boolean_values(self):
+        from portable import PortableController
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as d:
+            c=PortableController(config=d,demo=True)
+            options={'open.'+name:True for name in (
+                'diagnosticOverview','workloadPanel','timelinePanel','notificationPanel','validationPanel')}
+            c.action('dashboard_ui_preferences',options)
+            other=PortableController(config=d,demo=True)
+            for key in options:
+                self.assertIs(other.state()['dashboard_ui'][key],True)
+                with self.assertRaises(ValueError):
+                    other.action('dashboard_ui_preferences',{key:'true'})
+            with self.assertRaises(ValueError):
+                other.action('dashboard_ui_preferences',{'open.unlisted':False})
+
     def test_dashboard_layout_persistence(self):
         from portable import PortableController
         from tempfile import TemporaryDirectory

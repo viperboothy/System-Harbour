@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QApplication, QSystemTrayIcon, QMenu, QInputDialog
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineUrlRequestInterceptor, QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
 
-url=QUrl(sys.argv[1]); app=QApplication([sys.argv[0]]); app.setApplicationName('System Harbour'); app.setDesktopFileName('nzxt-rgb-controller')
+url=QUrl(sys.argv[1]); app=QApplication([sys.argv[0]]); app.setApplicationName('System Harbour'); app.setDesktopFileName('system-harbour-2-preview' if '--demo' in sys.argv else 'nzxt-rgb-controller')
 # Native popup widgets should follow the same dark theme as the HTML.
 app.setStyle('Fusion')
 palette=QPalette()
@@ -34,7 +34,7 @@ app.setQuitOnLastWindowClosed(False)
 icon=QIcon(str(Path(__file__).with_name('icon.svg')))
 class Window(QWebEngineView):
     def closeEvent(self,event):
-        if tray_enabled() and not quitting:
+        if tray_enabled() and not quitting and '--demo' not in sys.argv:
             event.ignore(); self.hide()
         else:
             event.accept(); app.quit()
@@ -44,8 +44,8 @@ class Window(QWebEngineView):
             QTimer.singleShot(0,self.hide)
 view=Window(); page=Page(view); interceptor=LocalOnly(page); page.profile().setUrlRequestInterceptor(interceptor); view.setPage(page); page.settings().setFontSize(QWebEngineSettings.FontSize.DefaultFontSize,16)
 page.settings().setAttribute(QWebEngineSettings.WebAttribute.JavascriptCanAccessClipboard,True)
-view.setWindowTitle('System Harbour'); view.setWindowIcon(icon); view.resize(1200,850); view.setUrl(url)
-tray=QSystemTrayIcon(icon,app); tray.setToolTip('System Harbour'); menu=QMenu(); quitting=False
+view.setWindowTitle('System Harbour 2.0 Preview · Simulated devices' if '--demo' in sys.argv else 'System Harbour'); view.setWindowIcon(icon); view.resize(1200,850); view.setUrl(url)
+tray=QSystemTrayIcon(icon,app); tray.setToolTip('System Harbour · Demo' if '--demo' in sys.argv else 'System Harbour'); menu=QMenu(); quitting=False
 
 def show_window():
     view.showNormal(); view.raise_(); view.activateWindow()

@@ -1,21 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 base="$HOME/.local/share/nzxt-rgb-controller"
-mkdir -p "$base"
 printf 'Install/repair OpenRGB SDK bridge in your home folder? Internet required. No sudo. [y/N] '
 read -r answer
 [[ "$answer" =~ ^[yY]$ ]] || exit 0
-python3 -m venv "$base/openrgb-venv"
-requirements=$(mktemp)
-trap 'rm -f -- "$requirements"' EXIT
-python3 -I - "$(dirname -- "$0")" > "$requirements" <<'PYSDK'
-import sys
-sys.path.insert(0,sys.argv[1])
-from rgb_install import SDK_REQUIREMENT
-print(SDK_REQUIREMENT)
-PYSDK
-"$base/openrgb-venv/bin/python" -m pip install --require-hashes --only-binary=:all: -r "$requirements"
-"$base/openrgb-venv/bin/python" -c 'from openrgb import OpenRGBClient; from openrgb.utils import RGBColor; print("SDK bridge ready")'
+python3 -IB "$(dirname -- "$0")/rgb_install.py" --prepare-optional sdk
 if [[ -x "$base/OpenRGB.AppImage" ]] || command -v openrgb >/dev/null; then
   echo 'OpenRGB executable found.'
 else
@@ -25,9 +14,10 @@ else
   if [[ -n "$image" ]]; then
     image="${image/#\~/$HOME}"
     [[ -f "$image" && "$image" == *.AppImage ]] || { echo 'Not an AppImage file.' >&2; exit 1; }
-    printf 'Import this trusted official AppImage: %s ? [y/N] ' "$image"; read -r answer
+    echo 'Manual import checks file structure only. Verify the source and that the file matches your architecture before continuing.'
+    printf 'Import the AppImage you selected and trust? [y/N] '; read -r answer
     [[ "$answer" =~ ^[yY]$ ]] || exit 0
-    install -m 700 -- "$image" "$base/OpenRGB.AppImage"
+    python3 -IB "$(dirname -- "$0")/rgb_install.py" --import-approved-image "$image"
     echo 'OpenRGB imported into the controller home folder.'
   fi
 fi

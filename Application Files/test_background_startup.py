@@ -62,7 +62,9 @@ class BackgroundStartupTests(unittest.TestCase):
             try:
                 data=json.dumps({'enabled':False}).encode();headers={'Content-Type':'application/json','Origin':url}
                 with self.assertRaises(HTTPError) as cm: urlopen(Request(url+'/api/monitor',data=data,headers=headers))
-                self.assertEqual(cm.exception.code,403);self.assertTrue(srv.monitor.enabled)
+                with cm.exception as response:
+                    self.assertEqual(response.code, 403)
+                self.assertTrue(srv.monitor.enabled)
                 headers['X-Controller-Token']='secret'
                 with urlopen(Request(url+'/api/monitor',data=data,headers=headers)) as response: self.assertTrue(json.load(response)['ok'])
                 self.assertFalse(srv.monitor.enabled)

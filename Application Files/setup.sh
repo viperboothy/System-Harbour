@@ -6,7 +6,7 @@ case "$kind" in
  install|update)
   if [[ "$EUID" == 0 ]]; then echo 'Open setup from your desktop account without sudo.' >&2; exit 1; fi
   script_dir="$(cd -- "$(dirname -- "$0")" && pwd)"
-  if [[ "$kind" == install ]] && [[ -n "$binary" && -x "$binary" ]] && "$binary" --version; then
+  if [[ "$kind" == install ]] && [[ -n "$binary" && -x "$binary" ]]; then
     if /usr/bin/python3 -IB "$script_dir/rgb_install.py" --check-smbus "$binary"; then
       echo 'Existing liquidctl passed the module check. Use Update liquidctl to stage a fresh environment.'
       exit 0
@@ -20,9 +20,7 @@ case "$kind" in
     dest="$HOME/.local/share/nzxt-rgb-controller/venv"
     echo "Standard Python setup. Install liquidctl 1.16.0 from PyPI into $dest (internet required, no sudo). This platform may need additional build dependencies."
     confirm 'Proceed?' || exit 0
-    python3 -I -m venv "$dest"
-    "$dest/bin/python" -I -m pip --isolated install --upgrade 'liquidctl==1.16.0'
-    "$dest/bin/liquidctl" --version
+    python3 -IB "$script_dir/rgb_install.py" --prepare-optional generic
   fi
   ;;
  previous)
@@ -34,16 +32,53 @@ case "$kind" in
   [[ -n "$binary" && -x "$binary" ]] || { echo 'Liquidctl missing. Install first.'; exit 1; }
   echo 'Add or replace the effective nzxt-rgb and nzxt-kraken aliases in ~/.bashrc. Existing content is backed up; aliases are optional for the application.'
   confirm 'Proceed?' || exit 0
-  python3 - "$binary" "${3:-RGB Controller}" "${4:-Kraken}" <<'PY2'
-import pathlib,sys,shlex,datetime,shutil
+  python3 -IB - "$binary" "${3:-RGB Controller}" "${4:-Kraken}" <<'PY2'
+import os,pathlib,sys,shlex,stat,tempfile
 p=pathlib.Path.home()/'.bashrc'
-if p.exists():
-    shutil.copy2(p,p.with_name('.bashrc.nzxt-backup-'+datetime.datetime.now().strftime('%Y%m%d-%H%M%S-%f')))
-with p.open('a') as f:
-    f.write('\n# NZXT Controller aliases\n')
-    for n,m in [('nzxt-rgb',sys.argv[2]),('nzxt-kraken',sys.argv[3])]:
-        # Aliases use the same unprivileged device access as the application.
-        f.write('alias '+n+'='+shlex.quote(shlex.join([sys.argv[1],'--match',m]))+'\n')
+if any(not arg.isprintable() for arg in sys.argv[1:]):
+    raise SystemExit('Review the selected device names before setting up aliases.')
+addition='\n# NZXT Controller aliases\n'
+for n,m in [('nzxt-rgb',sys.argv[2]),('nzxt-kraken',sys.argv[3])]:
+    addition+='alias '+n+'='+shlex.quote(shlex.join([sys.argv[1],'--match',m]))+'\n'
+addition=addition.encode()
+def stage(prefix,data,mode=0o600):
+    fd,name=tempfile.mkstemp(prefix=prefix,dir=p.parent)
+    try:
+        with os.fdopen(fd,'wb') as f:
+            f.write(data)
+            f.flush()
+            os.fchmod(f.fileno(),mode)
+            os.fsync(f.fileno())
+        return pathlib.Path(name)
+    except BaseException:
+        pathlib.Path(name).unlink(missing_ok=True)
+        raise
+try:
+    original=b''
+    before=None
+    if p.exists() or p.is_symlink():
+        before=p.lstat()
+        if (not stat.S_ISREG(before.st_mode) or before.st_nlink!=1 or before.st_uid!=os.getuid()
+                or before.st_mode & 0o7022 or not before.st_mode & 0o200 or before.st_size>8*1024*1024):
+            raise SystemExit('Keep your existing Bash configuration. Set up optional aliases manually.')
+        with os.fdopen(os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as f:
+            original=f.read(before.st_size+1)
+        if len(original)!=before.st_size:raise SystemExit('Bash configuration changed. Review before retrying.')
+        if original.endswith(addition):
+            print('Aliases are already saved.')
+            raise SystemExit(0)
+        stage('.bashrc.nzxt-backup-',original)
+    updated=stage('.bashrc.nzxt-pending-',original+addition,before.st_mode&0o777 if before else 0o600)
+    try:
+        if before is None:os.link(updated,p,follow_symlinks=False)
+        else:
+            current=p.lstat()
+            if not os.path.samestat(before,current) or before.st_ctime_ns!=current.st_ctime_ns:
+                raise SystemExit('Bash configuration changed. Review before retrying.')
+            os.replace(updated,p)
+    finally:updated.unlink(missing_ok=True)
+except OSError:
+    raise SystemExit('Could not save aliases. Check free space and your Bash configuration.')
 print('Aliases saved. Open a new Bash terminal or run source ~/.bashrc.')
 PY2
   ;;
@@ -56,7 +91,11 @@ PY2
   cat "$tmp"
   echo 'Review these upstream rules. Existing local rules will not be overwritten.'
   confirm 'Install these rules?' || exit 0
-  if sudo test -e /etc/udev/rules.d/71-liquidctl.rules; then echo 'Rules already exist; no overwrite. Inspect existing rules manually.'; exit 1; fi
+  rule=/etc/udev/rules.d/71-liquidctl.rules
+  if [[ -L "$rule" ]] || ! sudo test ! -e "$rule"; then
+    echo 'Could not confirm an empty destination. Existing rules kept. Review permissions and rules manually.' >&2
+    exit 1
+  fi
   sudo install -m 0644 "$tmp" /etc/udev/rules.d/71-liquidctl.rules
   sudo udevadm control --reload-rules
   echo 'Rules installed. Reboot or safely reconnect the device before scanning. Do not disconnect a running AIO pump.'

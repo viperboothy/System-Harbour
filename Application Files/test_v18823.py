@@ -43,14 +43,20 @@ class EfficiencyTests(unittest.TestCase):
             t=threading.Thread(target=server.serve_forever,daemon=True);t.start()
             base=f'http://127.0.0.1:{server.server_port}/api/cooling-tools'
             try:
-                with patch('cooling_tools.motherboard_channels',return_value=[{'id':'sample'}]) as scan:
+                with (patch('cooling_tools.motherboard_channels',return_value=[{'id':'sample'}]) as scan,
+                      patch('cooling_tools.motherboard_temperatures',return_value=[]) as temps):
                     with urlopen(Request(base+'/status',headers={'X-Controller-Token':'test'})) as response:
                         self.assertIn('radiator',json.load(response))
                     scan.assert_not_called()
+                    temps.assert_not_called()
                     with urlopen(Request(base,headers={'X-Controller-Token':'test'})) as response:
                         self.assertEqual(json.load(response)['motherboard'],[{'id':'sample'}])
                     scan.assert_called_once()
-                    with self.assertRaises(HTTPError): urlopen(base+'/status')
+                    temps.assert_called_once()
+                    with self.assertRaises(HTTPError) as cm:
+                        urlopen(base + '/status')
+                    with cm.exception as response:
+                        self.assertEqual(response.code, 404)
             finally:
                 server.shutdown();t.join();server.server_close()
     @unittest.skipUnless(shutil.which('node'),'Node required')

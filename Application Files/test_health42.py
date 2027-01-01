@@ -103,7 +103,7 @@ class CoolingTests(unittest.TestCase):
         f = static.StaticDiagnosticTests()
         f.setUp()
         self.addCleanup(f.doCleanups)
-        with patch('gpu_cooling.lease_clock', side_effect=[0, 15]):
+        with patch('gpu_cooling.lease_clock', side_effect=[0, 0, 15]):
             result = f.run_test()
         self.assertFalse(result['ok'])
         self.assertEqual(result['response_check']['status'], 'safety_stop')

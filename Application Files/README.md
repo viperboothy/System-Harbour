@@ -1,3 +1,24 @@
+## v2.0.0-beta.1 · Dashboard and controls for SteamOS
+
+Try the new layout in demo mode first. Device support, long runs and physical recovery still need independent verification.
+
+- Use the sidebar to go straight to Dashboard, Monitoring, Cooling, Lighting, LCD Display, Profiles, System health or Settings. **Compact sidebar** leaves more width for the current page. The top bar keeps Quick view and Notifications within reach.
+- Dashboard starts with four readings, the active profile and three shortcuts. Open **Details** for history, other readings and the dashboard layout. The health link opens diagnostics.
+- **Cooling** separates Overview, Device controls and Curve designer. **Lighting** separates Colour & effects, By device and System sync. **LCD Display** separates Screen controls and Layout designer. **Profiles** keeps saved profiles and Automatic switching together. Switching pages leaves drafts in place. Check the target and the effect before applying a change.
+- On a new installation, review setup before enabling automatic device startup. Skip optional downloads, permissions and hardware checks to continue offline. Existing installations keep their choices. Check the summary before saving.
+- Arrange dashboard widgets, select compact or expanded view and adjust the refresh interval. A missing or stale reading means the current value is unknown. Check the warning and the active controller before relying on a displayed speed.
+- Preview cooling curves with numeric entries, arrow keys or dragging. Editing points and grouping targets leave fans alone. Motherboard header mapping stays read-only. Use only the separate supervised tests for eligible controls.
+- In Lighting, save groups, palettes, favourite presets and per-device choices. Check the target and the difference between Off, zero brightness and Leave unchanged. Blackout has a separate restore action. A partial result needs review.
+- In LCD Display, preview a layout and associate it with a profile. Preview designs stay on the desktop. Device commands still require a compatible Kraken and separate choices for brightness, mode and still uploads. Check the physical screen after an accepted command.
+- Review which assignment won, pause with a manual hold or use Quick view to inspect profiles, lighting, readings and warnings. Example profiles leave automatic cooling off. Gaming Mode detection is a session hint. Real controller and transition tests remain open.
+- Health can retain minute averages for one or seven days and daily averages for longer comparisons. Each is optional. Review exports privately. Storage snapshots have a separate limit and deletion control.
+- Back up before upgrading. A restored profile may require new consent. Rollback can be refused when an older writer would lose settings or resume automation. Keep your previous installer and backups. This beta requires the signed SteamOS archive. Its public key is valid only for v2.0.0-beta.1. Check the signature with an independently authenticated key before opening the installer.
+
+### Safety guidance for this checkout
+
+The entries below describe earlier versions. Experimental cooling is limited to approved, timed, supervised idle tests. The current GPU watchdog checks a 20% utilisation ceiling when load is reported. Startup needs an actual idle reading. Keep factory cooling for games. Stop if readings expire, equipment disappears, temperature rises unexpectedly or control is uncertain. Verify factory recovery independently before continuing. A speed reading, command acknowledgement or cleared reminder alone cannot establish recovery.
+
+
 ## v1.9.0-beta.44 · Verified SteamOS dependency setup
 
 Includes the beta.43 lighting, profiles and cooling changes. Optional liquidctl setup now checks the real SMBus interface and uses a separate environment on supported SteamOS Python 3.14 systems. No existing dependencies are replaced by the application update. Users of permanent GPU authorisation upgrading from beta.39 still need to review Repair / update before GPU control.
@@ -420,7 +441,7 @@ Choose Quiet, Balanced, Performance or Maximum cooling in the Cooling dashboard.
 ## v1.8.51 — System-wide supervised GPU curve (experimental)
 
 - Select Custom fan curve / presets, disable Zero RPM, enable remembered administrator approval and tick both confirmations. Click Start background GPU cooling (current label). One transient systemd service runs independently of the GUI; no boot service, sudoers change, or LACT dependency.
-- The existing 40-second verification and 70°C hotspot / 90°C memory / 70% utilisation limits remain. Idle testing only. The service stops on unsafe telemetry, conflict, suspend/interruption, or two-hour runtime limit, and requests factory recovery when safe. It cannot guarantee recovery after a kernel freeze or forced kill. Stop from the app; a new authorisation may be required after closing/reopening. Never starts automatically at boot.
+- Historical limits for this version included 40-second verification, 70°C hotspot, 90°C memory and 70% utilisation. See the current idle-only guidance at the top before testing. The service stops on unsafe telemetry, conflict, suspend/interruption or the two-hour runtime limit and requests factory recovery when safe. It cannot guarantee recovery after a kernel freeze or forced kill. Stop from the app. New authorisation may be required after closing and reopening.
 - Only one supported AMD GPU curve at a time. Other cooling controls remain unchanged. If service status or recovery is uncertain, stop the service, restore factory cooling and verify normal operation before load. LACT may remain stopped until reboot/manual restart as before.
 - Real SteamOS systemd/Polkit and desktop-mode transitions require hardware validation. Do not game using this experimental service.
 
@@ -788,3 +809,9 @@ From the development files, `python3 -m unittest -q` runs regression and simulat
 
 ### GPU fan settings
 Select a curve preset, then confirm and apply. Zero RPM is a separate verified firmware setting; unsupported hardware is disabled. Test fan response at idle.
+
+### Quick view
+
+Open Quick view in Profiles. Choose a saved profile for dashboard review, filter the list with the optional on-screen keyboard or open a saved design in the lighting and display editors. Adjust each brightness separately. Choose Apply in the full controls when you are ready and have checked the device. Enabling automatic switching is a separate confirmed preference. It uses existing lighting and screen permissions. Cooling stays unchanged.
+
+The Health tab shows recent readings, up to an hour of observed peaks and the first health notices. A dash means no usable reading. Use Page Up and Page Down to change tabs. With a standard controller, use the shoulders for tabs, up and down for focus, left and right to adjust, A to select and B to go back. Availability depends on Steam Input and the window. Decky is optional and no companion is bundled.

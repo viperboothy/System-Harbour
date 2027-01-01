@@ -44,18 +44,21 @@ class SystemWideTests(unittest.TestCase):
             g.request_fan_control({'confirmed':True,'operation':'systemwide_start'},demo=True)
     def test_stop_requires_recovery_evidence(self):
         runner=Mock(return_value=subprocess.CompletedProcess([],0,'',''))
-        with patch.object(g,'systemwide_state',return_value='active'),patch.object(g,'systemwide_status',return_value={'systemwide':False,'ok':True,'message':'Stopped.','detail':{'holding':True}}):
+        with patch.object(g,'systemwide_state',return_value='active'),patch.object(g,'_systemwide_detail',return_value={}),patch.object(g,'systemwide_status',return_value={'systemwide':False,'ok':True,'message':'Stopped.','detail':{'holding':True}}):
             result=g.systemwide_stop(runner)
         self.assertFalse(result['ok']); self.assertIn('not confirmed',result['message'])
         self.assertEqual(runner.call_args.args[0],[g.SYSTEM_CTL,'stop',g.SYSTEM_UNIT])
     def test_stop_reports_reset_not_physical_verification(self):
         runner=Mock(return_value=subprocess.CompletedProcess([],0,'',''))
-        with patch.object(g,'systemwide_state',return_value='active'),patch.object(g,'systemwide_status',return_value={'systemwide':False,'ok':True,'message':'Stopped.','detail':{'recovery':{'ok':True}}}):
+        pci='0000:03:00.0'
+        with patch.object(g,'lease_clock',return_value=50), patch.object(g,'systemwide_state',return_value='active'), \
+                patch.object(g,'_systemwide_detail',return_value={'pci':pci}), \
+                patch.object(g,'systemwide_status',return_value={'systemwide':False,'state':'inactive','ok':True,'message':'Stopped.','detail':{'pci':pci,'updated':50,'holding':False,'recovery':{'ok':True}}}):
             result=g.systemwide_stop(runner)
         self.assertTrue(result['ok']); self.assertIn('verify physical',result['message'])
     def test_worker_stops_when_watchdog_stops(self):
         watch=Mock(); watch.pci=None; watch.last={'holding':False,'pci':'0000:03:00.0','message':'Recovery requested.'}
-        def start(pci,spec): watch.pci=pci
+        def start(pci,spec,**options): watch.pci=pci
         def heartbeat(): watch.pci=None; return watch.last
         watch.start.side_effect=start;watch.heartbeat.side_effect=heartbeat
         with patch.object(g,'StaticWatch',return_value=watch),patch.object(g,'managed_apply',return_value={'ok':True,'holding':True}),patch.object(g,'systemwide_write') as writer:

@@ -29,7 +29,7 @@ class CombinedProfileTests(unittest.TestCase):
     def test_default_recreated_if_removed(self):
         data=self.p.state();data['profiles']={};data['desktop']='';self.p.save(data);self.assertIn('Default',self.p.state()['profiles']);self.assertEqual(self.p.state()['desktop'],'Default')
     def test_profile_is_above_lighting_and_cooling(self):
-        self.assertLess(HTML.index('id="profilesPanel"'),HTML.index('id="lightingGroup"'));self.assertNotIn('id="profileIncludeCooling"',HTML);self.assertIn('<h2>Profiles</h2>',HTML);self.assertNotIn('<h2>Lighting profiles</h2>',HTML)
+        self.assertLess(HTML.index('id="profilesPanel"'),HTML.index('id="lightingGroup"'));self.assertNotIn('id="profileIncludeCooling"',HTML);self.assertIn('id="showProfiles"',HTML);self.assertIn('<h2>Choose a profile</h2>',HTML);self.assertNotIn('<h2>Lighting profiles</h2>',HTML)
     @unittest.skipUnless(shutil.which('node'),'Node required')
     def test_manual_restore_and_authorisation_gate(self):
         f=HTML[HTML.index('function captureProfileCooling('):HTML.index('function showProfileLighting(')]

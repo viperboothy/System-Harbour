@@ -2,7 +2,11 @@
 set -u
 src="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 if bash "$src/install.sh"; then
-  if command -v kdialog >/dev/null && [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]] && ! "$HOME/.local/share/nzxt-rgb-controller/window-venv/bin/python" -c 'from PySide6.QtWebEngineWidgets import QWebEngineView' >/dev/null 2>&1 && ! python3 -c 'from PySide6.QtWebEngineWidgets import QWebEngineView' >/dev/null 2>&1; then
+  base="$HOME/.local/share/nzxt-rgb-controller"
+  if command -v kdialog >/dev/null && [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]] &&
+      { [[ -e "$base/.window-venv-installing" || -L "$base/.window-venv-installing" ]] ||
+        ! "$base/window-venv/bin/python" -IB -c 'from PySide6.QtWebEngineWidgets import QWebEngineView' >/dev/null 2>&1; } &&
+      ! python3 -c 'from PySide6.QtWebEngineWidgets import QWebEngineView' >/dev/null 2>&1; then
     if kdialog --title 'System Harbour' --yesno 'Install the standalone Qt desktop window? This downloads several hundred MB into your home folder. If skipped, an installed Chromium-based browser can open a dedicated app window (no browser tabs).'; then
       bash "$src/install-window.sh" || kdialog --error 'Qt window installation failed. A dedicated Chromium app window will be tried instead.' || true
     fi

@@ -7,7 +7,7 @@ import platform
 import subprocess
 from pathlib import Path
 
-VERSION = '1.9.0-beta.44'
+VERSION = '2.0.0-beta.1'
 # Representative documented driver families, not a System Harbour verification list.
 CATALOGUE = (
     ('Corsair','Hydro Pro XT / Platinum; iCUE Elite RGB','1.8.1 / 1.14.0'),
@@ -107,7 +107,10 @@ def hwmon_snapshot(root=Path('/sys/class/hwmon')):
                 # a CPU/case header, effective duty or permission to alter it.
                 mode=read_int(dev/f'pwm{match[1]}_enable')
                 row['family']='NCT motherboard monitor'
+                # pwm_mode is the legacy report key for the driver's control
+                # policy. The electrical signal is exposed separately.
                 row['pwm_mode']=mode if mode in (0,1,2,3,4,5) else None
+                row['signal']={0:'DC',1:'PWM'}.get(read_int(dev/f'pwm{match[1]}_mode'),'Unknown signal')
             rows.append(row)
             if len(rows)>=256:return rows
     return rows

@@ -24,7 +24,7 @@ def read(p):
 
 def number(p,scale=1):
     try: return round(int(read(p))/scale,1) if scale!=1 else int(read(p))
-    except (TypeError,ValueError): return None
+    except (TypeError,ValueError,OverflowError): return None
 
 def pci_id(value):
     m=PCI.fullmatch(value.strip())
@@ -95,16 +95,25 @@ def gpus(root=Path('/sys/class/drm'),pci_root=None,nvidia_reader=None):
         elif vendor=='AMD' and device=='0x13c0': name='AMD Radeon Graphics (Granite Ridge)'
         backend=driver or 'PCI inventory'
         if vendor=='NVIDIA' and driver in ('nvidia',None):
-            if nv is None: nv=(nvidia_reader or nvidia_sensors)()
+            # A transient optional utility failure must not remove another
+            # card's working hwmon data or substitute its sensor values.
+            if nv is None:
+                try:nv=(nvidia_reader or nvidia_sensors)()
+                except (OSError,ValueError,TypeError,ArithmeticError,csv.Error,subprocess.SubprocessError):nv={}
+                if not isinstance(nv,dict):nv={}
             data=nv.get(pci,{})
-            if data:
+            if isinstance(data,dict) and data and isinstance(data.get('temperatures',{}),dict):
                 name=data.get('name') or name; temps.update(data.get('temperatures',{})); backend='nvidia-smi'
                 if data.get('duty') is not None: duty=data['duty']
                 if data.get('utilization') is not None: util=data['utilization']
                 if data.get('power') is not None: power=data['power']
         fan_control=curve_info(dev,driver,text)
         diagnostics=fan_diagnostics(dev,driver)
-        out.append(dict(pci=pci,device=device,vendor=vendor,name=name,driver=driver,backend=backend,temperatures=temps,thermal_limits=thermal_limits,rpm=rpm,duty=duty,utilization=util,power=power,curve_present=text is not None,curve_writable=text is not None and os.access(curve,os.W_OK),curve=text,zero_rpm=vendor=='AMD' and read(dev/'gpu_od/fan_ctrl/fan_zero_rpm_enable') is not None,pwm_present=bool(hw and (hw/'pwm1').exists()),control_enabled=fan_control is not None, fan_control=fan_control,fan_diagnostics=diagnostics))
+        vram_total=number(dev/'mem_info_vram_total')
+        vram_used=number(dev/'mem_info_vram_used')
+        if vram_total is None or vram_total<=0 or vram_used is None or not 0<=vram_used<=vram_total:
+            vram_used=vram_total=None
+        out.append(dict(pci=pci,device=device,vram_total=vram_total,vram_used=vram_used,vendor=vendor,name=name,driver=driver,backend=backend,temperatures=temps,thermal_limits=thermal_limits,rpm=rpm,duty=duty,utilization=util,power=power,curve_present=text is not None,curve_writable=text is not None and os.access(curve,os.W_OK),curve=text,zero_rpm=vendor=='AMD' and read(dev/'gpu_od/fan_ctrl/fan_zero_rpm_enable') is not None,pwm_present=bool(hw and (hw/'pwm1').exists()),control_enabled=fan_control is not None, fan_control=fan_control,fan_diagnostics=diagnostics))
     return out
 
 # Firmware-managed curves only. No manual PWM, clocks, power or module changes.
@@ -120,6 +129,9 @@ import hashlib
 import time
 
 CURVE_LOCK=threading.Lock()
+_CHECK_LOCK=threading.Lock()
+_ACTIVE_CHECKS={}
+_BOUNDED_CHECKS=frozenset(('apply','minimum_pwm','static_test','static_hold','curve_hold'))
 
 def parse_curve(text):
     if not isinstance(text,str): return None
@@ -306,8 +318,11 @@ def cooling_conflicts(root=Path('/proc')):
     names={'lact','lactd','lact-daemon','coolercontrol','coolercontrold','corectrl','corectrl_helper','tuxclocker','tuxclockerd','fancontrol','amdgpu-fan','amdgpu-fancontrol','cagt','greenwithenvy'}
     return sorted({name for p in root.glob('[0-9]*/comm') if (name:=read(p)) and name.lower() in names})
 
-def amd_device(pci,root=Path('/sys/bus/pci/devices')):
+def validate_pci(pci):
     if not isinstance(pci,str) or not re.fullmatch(r'[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]',pci): raise ValueError('Invalid GPU PCI address.')
+
+def amd_device(pci,root=Path('/sys/bus/pci/devices')):
+    validate_pci(pci)
     dev=root/pci
     if read(dev/'vendor')!='0x1002' or not (read(dev/'class') or '').startswith('0x03') or not (dev/'driver').is_symlink() or (dev/'driver').resolve().name!='amdgpu': raise ValueError('Selected device is not a supported AMD GPU.')
     return dev
@@ -365,10 +380,18 @@ def interrupted_sample(last, now):
     return now < last or now - last >= 12
 
 
+MAX_IDLE_UTILIZATION = 20  # Same ceiling as startup qualification.
+
+
 def invalid_idle_reading(obs, previous=None, limit=70):
     """Reject malformed data or loss of sensors previously present on this card."""
-    for field, minimum, cap in (('hotspot', 0.1, limit), ('memory_temperature', 0.1, 90),
-                                 ('utilization', 0, 70)):
+    if not isinstance(obs, dict):
+        return True
+    load = obs.get('utilization')
+    if load is not None or (previous or {}).get('utilization') is not None:
+        if type(load) not in (int, float) or not 0 <= load <= MAX_IDLE_UTILIZATION:
+            return True
+    for field, minimum, cap in (('hotspot', 0.1, limit), ('memory_temperature', 0.1, 90)):
         value = obs.get(field)
         if field != 'hotspot' and value is None and (previous or {}).get(field) is None:
             continue
@@ -379,7 +402,7 @@ def invalid_idle_reading(obs, previous=None, limit=70):
             type(raw) is not int or not 0 <= raw <= maximum)
 
 
-def static_test(dev,path,duty,writer=curve_write,conflicts=cooling_conflicts,observe=fan_observation,sleep=time.sleep,reset=None,keep=False,curve_spec=None):
+def static_test(dev,path,duty,writer=curve_write,conflicts=cooling_conflicts,observe=fan_observation,sleep=time.sleep,reset=None,keep=False,curve_spec=None,*,cancelled=None):
     """Single bounded transaction. Always restore factory cooling unless another controller takes over."""
     points=static_points(read(path),duty) if curve_spec is None else validate_supervised_curve(read(path),curve_spec)
     desired_zero=False if curve_spec is None else curve_spec['zero']
@@ -391,11 +414,18 @@ def static_test(dev,path,duty,writer=curve_write,conflicts=cooling_conflicts,obs
     if not required <= {p.name for p in factory_paths(dev)}: raise ValueError('Factory cooling recovery unavailable.')
     expected_zero=None if no_zero else desired_zero
     reset=reset or (lambda d: restore_factory(d,writer))
+    started=lease_clock()
     initial=observe(dev)
-    if invalid_idle_reading(initial):
-        raise ValueError('Supervised cooling requires valid fan telemetry and a hotspot below 70°C. Keep the GPU idle.')
+    if conflicts():
+        return {'ok':False,'message':'Competing cooling controller detected. No changes made.',
+                'response_check':{'status':'conflict','samples':[],'recovery':None}}
+    last_at=lease_clock()
+    if interrupted_sample(started,last_at) or invalid_idle_reading(initial):
+        raise ValueError('Supervised cooling requires fresh fan telemetry, an idle GPU and a hotspot below 70°C. No change made.')
+    if cancelled and cancelled():
+        raise ValueError('Supervised cooling cancelled before writing.')
     samples=[]; status='inconclusive'; detail=''; recovery=None; competing=False; idle_stopped=False
-    last_at=lease_clock(); previous=initial
+    previous=initial
     try:
         # Stage Zero RPM before the curve; commit the curve first, then the staged Zero RPM if needed.
         # Never set minimum PWM, acoustic parameters, direct PWM, or power management here.
@@ -409,15 +439,20 @@ def static_test(dev,path,duty,writer=curve_write,conflicts=cooling_conflicts,obs
         if curve_spec is not None and (parse_curve(curve_readback) or {}).get('points')!=points:
             raise OSError('Driver curve readback does not match the requested temperature-dependent curve.')
         for i in range(21):
+            if cancelled and cancelled():
+                status='cancelled'; detail='Supervised cooling cancelled.'; break
             if i: sleep(2)
+            if cancelled and cancelled():
+                status='cancelled'; detail='Supervised cooling cancelled.'; break
             if conflicts():
                 competing=True; status='conflict'; detail='Another cooling controller appeared; no further writes made.'; break
             if curve_spec is not None and (parse_curve(read(path)) or {}).get('points')!=points:
                 status='mismatch'; detail='Firmware curve changed during verification.'; break
-            obs=observe(dev); rpm=obs.get('fan_rpm'); raw=obs.get('pwm_raw'); maximum=obs.get('pwm_max'); temp=obs.get('hotspot'); zero=obs.get('zero_rpm_enabled')
+            obs=observe(dev)
             now = lease_clock()
             if interrupted_sample(last_at, now) or invalid_idle_reading(obs, previous):
                 status='safety_stop'; detail='Idle limit, missing telemetry or monitoring interruption.'; break
+            rpm,temp,zero=(obs.get(k) for k in ('fan_rpm','hotspot','zero_rpm_enabled'))
             previous=obs; last_at=now
             expected=duty if curve_spec is None else curve_duty(points,temp)
             actual,good=supervised_match(obs,expected,expected_zero,curve_spec is None)
@@ -435,14 +470,20 @@ def static_test(dev,path,duty,writer=curve_write,conflicts=cooling_conflicts,obs
     finally:
         if not competing:
             if conflicts(): competing=True; status='conflict'; detail='Another controller appeared before recovery; no further writes made.'
-            elif not (keep and status in ('telemetry_verified','zero_rpm_idle_unverified')): recovery=reset(dev)
+            else:
+                if status in ('telemetry_verified','zero_rpm_idle_unverified'):
+                    if cancelled and cancelled():
+                        status='cancelled'; detail='Supervised cooling cancelled.'
+                    elif interrupted_sample(last_at,lease_clock()):
+                        status='safety_stop'; detail='Monitoring interrupted before handover.'
+                if not (keep and status in ('telemetry_verified','zero_rpm_idle_unverified')): recovery=reset(dev)
     held=keep and status in ('telemetry_verified','zero_rpm_idle_unverified') and not competing
     ok=status=='telemetry_verified' and (held or bool(recovery and recovery.get('ok')))
     if held:
         return {'ok':True,'holding':True,'zero_control_absent':no_zero,'message':detail+' Supervised '+label+' cooling active; factory cooling will be requested on timeout, unsafe telemetry or session exit. Idle testing only.', 'requested_points':points,'after_curve':locals().get('curve_readback'),'observation':previous,'response_check':{'status':status,'samples':samples,'recovery':None}}
     return {'ok':ok,'message':detail+' '+(recovery['message'] if recovery else 'Factory recovery not performed; verify cooling before load.')+' Cooling test ended; physical cooling is not verified.', 'requested_points':points,'after_curve':locals().get('curve_readback'),'observation':observe(dev),'response_check':{'status':status,'samples':samples,'recovery':recovery}}
 
-def apply_firmware(pci,operation,points=None,root=Path('/sys/bus/pci/devices'),writer=curve_write,conflicts=cooling_conflicts,allow_hold=False):
+def apply_firmware(pci,operation,points=None,root=Path('/sys/bus/pci/devices'),writer=curve_write,conflicts=cooling_conflicts,allow_hold=False,*,cancelled=None,observed_at=None):
     if operation in ('static_hold','curve_hold') and not allow_hold: raise ValueError('Cooling hold requires the supervised administrator session.')
     if operation not in ('apply','reset','zero_rpm','minimum_pwm','minimum_reset','factory_reset','static_test','static_hold','curve_hold'): raise ValueError('Unknown GPU cooling operation.')
     path=operation_path(pci,operation,root)
@@ -454,7 +495,7 @@ def apply_firmware(pci,operation,points=None,root=Path('/sys/bus/pci/devices'),w
     if operation=='factory_reset':
         return restore_factory(root/pci,writer)
     if operation in ('static_test','static_hold','curve_hold'):
-        return static_test(root/pci,path,points if operation!='curve_hold' else None,writer,conflicts,keep=operation in ('static_hold','curve_hold'),curve_spec=points if operation=='curve_hold' else None)
+        return static_test(root/pci,path,points if operation!='curve_hold' else None,writer,conflicts,keep=operation in ('static_hold','curve_hold'),curve_spec=points if operation=='curve_hold' else None,cancelled=cancelled)
     if operation=='reset':
         writer(path,'r')
         return {'ok':True,'message':'Firmware reset command accepted. Factory settings may change Zero RPM. Verify fan behavior.', 'pci':pci, 'before_curve':before, 'after_curve':read(path), 'observation':fan_observation(root/pci)}
@@ -473,6 +514,9 @@ def apply_firmware(pci,operation,points=None,root=Path('/sys/bus/pci/devices'),w
                 v=number(hw/f'temp{i}_input',1000)
                 if v is not None and 0<v<150: hotspot.append(v)
     if not hotspot or max(hotspot)>=75: raise ValueError('A valid hotspot reading below 75°C is required. Let the GPU cool at idle first.')
+    if cancelled and cancelled(): raise ValueError('GPU check cancelled before writing.')
+    if observed_at is not None and interrupted_sample(observed_at,lease_clock()):
+        raise ValueError('GPU telemetry expired before the change. No change made.')
     if operation=='zero_rpm':
         zp=zero_path(dev)
         old=zero_state(read(zp))
@@ -536,35 +580,43 @@ def apply_firmware(pci,operation,points=None,root=Path('/sys/bus/pci/devices'),w
     message+=' Physical fan response is not yet verified.'
     return {'ok':True,'message':message, 'pci':pci, 'requested_points':points,'before_curve':before,'after_curve':after,'observation':fan_observation(dev)}
 
-def response_guard(dev,operation,points,result,conflicts,observe=fan_observation,sleep=time.sleep,reset=restore_factory,*,baseline=None):
+def response_guard(dev,operation,points,result,conflicts,observe=fan_observation,sleep=time.sleep,reset=restore_factory,*,baseline=None,observed_at=None,cancelled=None):
     """Bounded check; stored values alone never establish physical response."""
     if operation not in ('apply','minimum_pwm') or not result.get('ok'): return result
     samples=[]
-    previous=baseline; last_at=lease_clock()
+    previous=baseline; last_at=lease_clock() if observed_at is None else observed_at
     for i in range(21):
-        if i: sleep(2)
-        obs=observe(dev); rpm=obs.get('fan_rpm'); raw=obs.get('pwm_raw'); maximum=obs.get('pwm_max'); temp=obs.get('hotspot'); zero=obs.get('zero_rpm_enabled')
+        if i and not (cancelled and cancelled()): sleep(2)
+        stopping=bool(cancelled and cancelled())
+        try: obs=None if stopping else observe(dev)
+        except (ValueError,OSError): obs=None
+        if running:=conflicts():
+            result.update(ok=False,message='Competing cooling software appeared during the check. No additional writes made; restore factory cooling before load.',response_check={'status':'conflict','samples':samples,'conflicts':running}); return result
+        if stopping:
+            recovery=reset(dev)
+            result.update(ok=False,message='GPU check cancelled. '+recovery['message'],
+                          response_check={'status':'cancelled','samples':samples,'recovery':recovery})
+            return result
+        now=lease_clock()
+        temp=obs.get('hotspot') if isinstance(obs,dict) else None
+        hot=type(temp) in (int,float) and temp>=75
+        if (not isinstance(obs,dict) or interrupted_sample(last_at,now)
+                or (previous is not None and invalid_idle_reading(obs,previous,75) and not hot)):
+            recovery=reset(dev)
+            result.update(ok=False,message='Idle telemetry or monitoring continuity was lost. '+recovery['message'],
+                          response_check={'status':'interrupted','samples':samples,'recovery':recovery})
+            return result
+        if not invalid_idle_reading(obs,limit=75): previous=obs
+        last_at=now
+        rpm,raw,maximum,zero=(obs.get(k) for k in ('fan_rpm','pwm_raw','pwm_max','zero_rpm_enabled'))
         duty=round(raw*100/maximum,1) if type(raw) is int and type(maximum) is int and maximum>0 and 0<=raw<=maximum else None
         expected=points if operation=='minimum_pwm' else None
-        if operation=='apply' and temp is not None:
-            expected=points[0][1] if temp<points[0][0] else points[-1][1]
-            for (t0,d0),(t1,d1) in zip(points,points[1:]):
-                if t0<=temp<t1:
-                    expected=d0+(d1-d0)*(temp-t0)/(t1-t0); break
+        if operation=='apply' and type(temp) in (int,float):
+            expected=curve_duty(points,temp)
         # Deliberately conservative: only flag a large sustained deficit, with Zero RPM disabled.
         bad=zero is False and expected is not None and expected>=25 and (rpm==0 or (duty is not None and duty<expected-10))
         samples.append({'seconds':i*2,'rpm':rpm,'duty':duty,'hotspot':temp,'zero':zero,'expected':expected,'mismatch':bad})
-        if running:=conflicts():
-            result.update(ok=False,message='Competing cooling software appeared during the check. No additional writes made; restore factory cooling before load.',response_check={'status':'conflict','samples':samples,'conflicts':running}); return result
-        now=lease_clock()
-        if interrupted_sample(last_at, now) or (previous and invalid_idle_reading(obs, previous, 75) and not (temp is not None and temp>=75)):
-            recovery=reset(dev)
-            result.update(ok=False,message='GPU sensor or monitoring continuity was lost. '+recovery['message'],
-                          response_check={'status':'interrupted','samples':samples,'recovery':recovery})
-            return result
-        if not invalid_idle_reading(obs, limit=75): previous=obs
-        last_at=now
-        if temp is not None and temp>=75:
+        if hot:
             recovery=reset(dev); result.update(ok=False,message='Cooling check reached the idle safety limit. '+recovery['message'],response_check={'status':'thermal_limit','samples':samples,'recovery':recovery}); return result
         # Allow initial spin-up, then catch late sustained deficits while recovery is authorized.
         if i>=3 and all(x['mismatch'] for x in samples[-3:]):
@@ -575,27 +627,45 @@ def response_guard(dev,operation,points,result,conflicts,observe=fan_observation
     result['message']+=' 40-second telemetry check completed without a sustained recovery trigger; physical fan response still requires confirmation.'
     return result
 
-def apply_checked(pci,operation,points=None,conflicts=cooling_conflicts,allow_hold=False):
+def apply_checked(pci,operation,points=None,conflicts=cooling_conflicts,allow_hold=False,*,cancelled=None):
     # The first post-commit poll must be compared to real pre-write evidence.
     # Recovery operations must remain available even if sensors are lost.
-    baseline=None
+    if operation in _BOUNDED_CHECKS and cancelled and cancelled():
+        raise ValueError('GPU check cancelled before writing.')
+    baseline=None; observed_at=None
     if operation in ('apply','minimum_pwm','zero_rpm'):
+        observed_at=lease_clock()
         baseline=fan_observation(amd_device(pci))
-        if invalid_idle_reading(baseline,limit=75):
-            raise ValueError('Live fan speed, duty and safe idle temperatures are required. No change made.')
-    result=apply_firmware(pci,operation,points,conflicts=conflicts,allow_hold=allow_hold)
-    return response_guard(Path('/sys/bus/pci/devices')/pci,operation,points,result,conflicts,baseline=baseline)
+        if invalid_idle_reading(baseline,limit=75) or interrupted_sample(observed_at,lease_clock()):
+            raise ValueError('Live fan speed, duty and fresh idle readings are required. No change made.')
+    result=apply_firmware(pci,operation,points,conflicts=conflicts,allow_hold=allow_hold,cancelled=cancelled,observed_at=observed_at)
+    return response_guard(Path('/sys/bus/pci/devices')/pci,operation,points,result,conflicts,baseline=baseline,observed_at=observed_at,cancelled=cancelled)
 
 def lact_active(runner=subprocess.run):
     try:
         p=runner(['/usr/bin/systemctl','is-active','lactd.service'],capture_output=True,text=True,timeout=5)
-        return p.stdout.strip() in ('active','activating','reloading','deactivating')
-    except (OSError,subprocess.SubprocessError): return False
+        state=p.stdout.strip()
+        if state in ('active','activating','reloading','deactivating','refreshing'):return True
+        if state in ('inactive','failed') and p.returncode in (0,3):return False
+    except (OSError,subprocess.SubprocessError):pass
+    return None
 
-def detected_conflicts():
-    return sorted(set(cooling_conflicts()) | ({'lactd.service'} if lact_active() else set()))
+def detected_conflicts(*,require_status=True):
+    running=set(cooling_conflicts())
+    service=lact_active()
+    if service is True:running.add('lactd.service')
+    if require_status and service is None and Path('/run/systemd/system').is_dir():
+        raise ValueError('Cannot verify the LACT service state. Check competing cooling software before starting control.')
+    return sorted(running)
 
-def managed_apply(pci,operation,points=None,stop_lact=False,runner=subprocess.run,detect=detected_conflicts,apply=apply_checked):
+def _observed_conflicts():
+    # Keep testing for active processes and services during an existing
+    # lease and recovery. A service query timeout alone must not veto reset.
+    return detected_conflicts(require_status=False)
+
+_RESTORE_OPERATIONS=frozenset(('reset','minimum_reset','factory_reset'))
+
+def managed_apply(pci,operation,points=None,stop_lact=False,runner=subprocess.run,detect=None,apply=apply_checked,*,cancelled=None):
     # Never stop unrelated services or change boot enablement. Validate before takeover.
     path=operation_path(pci,operation)
     if path is None: raise ValueError('Zero RPM control unavailable.')
@@ -608,7 +678,12 @@ def managed_apply(pci,operation,points=None,stop_lact=False,runner=subprocess.ru
     elif operation=='curve_hold': validate_supervised_curve(read(path),points)
     elif operation in ('static_test','static_hold'): static_points(read(path),points)
     elif operation not in ('reset','minimum_reset','factory_reset','static_test','static_hold','curve_hold'): raise ValueError('Unknown GPU cooling operation.')
+    ongoing=_observed_conflicts if detect is None else detect
+    if detect is None:
+        detect=ongoing if operation in _RESTORE_OPERATIONS else detected_conflicts
     running=detect(); stopped=False
+    if operation in _BOUNDED_CHECKS and cancelled and cancelled():
+        raise ValueError('GPU check cancelled before taking control.')
     if running:
         if not stop_lact or operation not in ('apply','zero_rpm','minimum_pwm','minimum_reset','static_test','static_hold','curve_hold') or not set(running)<= {'lact','lactd','lact-daemon','lactd.service'} or 'lactd.service' not in running:
             raise ValueError('Stop competing cooling software first: '+', '.join(running))
@@ -617,7 +692,7 @@ def managed_apply(pci,operation,points=None,stop_lact=False,runner=subprocess.ru
         stopped=True
     try:
         if remaining:=detect(): raise ValueError('Cooling software still running: '+', '.join(remaining))
-        result=apply(pci,operation,points,conflicts=detect)
+        result=apply(pci,operation,points,conflicts=ongoing)
     except Exception as e:
         if stopped:
             try:
@@ -724,7 +799,7 @@ def close_admin_session():
 
 atexit.register(close_admin_session)
 
-def session_request(pkexec,code,payload):
+def session_request(pkexec,code,payload,*,cancelled=None):
     global _SESSION, _SESSION_IDLE_SECONDS
     if _SESSION is None or _SESSION.poll() is not None:
         close_admin_session()
@@ -733,14 +808,33 @@ def session_request(pkexec,code,payload):
             _SESSION=PermanentSession()
         elif pkexec=='permanent': raise ValueError('Permanent GPU authorisation service disappeared; retry after checking service status.')
         else: _SESSION=subprocess.Popen([pkexec,'/usr/bin/python3','-I','-c',code,'--cooling-session'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,bufsize=0)
+    stopping=False
     try:
+        if cancelled and cancelled(): raise ValueError('GPU check cancelled before writing.')
         _SESSION.stdin.write((payload+'\n').encode()); _SESSION.stdin.flush()
-        if not select.select([_SESSION.stdout],[],[],180)[0]: raise ValueError('Administrator session timed out. Verify cooling before retrying.')
+        deadline=lease_clock()+180
+        while True:
+            remaining=deadline-lease_clock()
+            if remaining<=0: raise ValueError('Administrator session timed out. Verify cooling before retrying.')
+            if cancelled and not stopping and cancelled():
+                # Half-close only this request's input. The helper can still
+                # report its recovery and cannot receive any further commands.
+                _SESSION.stdin.close()
+                stopping=True
+            if select.select([_SESSION.stdout],[],[],min(remaining,.25) if cancelled else remaining)[0]: break
         line=_SESSION.stdout.readline(65536)
         if not line: raise ValueError('Administrator session ended or approval was cancelled. Retry to unlock.')
         reply=json.loads(line)
     except (OSError,ValueError) as e:
         close_admin_session(); raise ValueError(str(e)) from e
+    if stopping:
+        close_admin_session()
+        if reply.get('holding'):
+            return {'ok':False,'holding':False,'admin_session':False,
+                    'message':'Administrator session stopped during handover. Verify factory cooling before use.'}
+        reply.update(ok=False,admin_session=False)
+        reply.setdefault('message',reply.get('error','Check cancelled. Verify factory cooling before use.'))
+        return reply
     if not reply.get('ok') and 'message' not in reply: raise ValueError(reply.get('error','Cooling request failed.'))
     if reply.get('ok') and reply.get('idle_timeout_seconds') in (900,7200):
         _SESSION_IDLE_SECONDS=reply['idle_timeout_seconds']
@@ -753,15 +847,17 @@ def lease_clock():
 
 class StaticWatch:
     """Own a single GPU lease in the elevated helper, independent of the UI event loop."""
-    def __init__(self, observe=fan_observation, detect=detected_conflicts, reset=restore_factory, clock=lease_clock, resolve=amd_device):
+    def __init__(self, observe=fan_observation, detect=_observed_conflicts, reset=restore_factory, clock=lease_clock, resolve=amd_device):
         self.observe=observe; self.detect=detect; self.reset=reset; self.clock=clock; self.resolve=resolve
         self.pci=None; self.last={'holding':False,'ok':True,'message':'No supervised static cooling active.'}
-    def start(self,pci,duty,no_zero=False,idle_stopped=False):
+    def start(self,pci,duty,no_zero=False,idle_stopped=False,baseline=None):
         self.pci=pci; self.duty=duty; self.sample_at=self.clock(); self.deadline=self.sample_at+60; self.bad=0
+        self.expires=self.sample_at+7200  # Status heartbeats cannot extend the absolute limit.
         self.curve=duty if isinstance(duty,dict) else None
         self.no_zero=bool(no_zero and self.curve and not self.curve['zero'])
         self.zero_stopped=bool(idle_stopped and self.curve and self.curve['zero'])
         self.last={'ok':True,'holding':True,'pci':pci,'message':('Supervised curve active (idle only).' if self.curve else f'Supervised static {duty}% active (idle only).')}
+        if baseline is not None: self.last['observation']=baseline
     def stop(self,reason):
         if self.pci is None: return self.last
         pci=self.pci; self.pci=None
@@ -778,6 +874,7 @@ class StaticWatch:
         if self.pci is None: return self.last
         try:
             now = self.clock()
+            if now>=self.expires: return self.stop('Supervised cooling reached the two-hour limit.')
             if now>=self.deadline: return self.stop('Supervised cooling lease expired.')
             if interrupted_sample(self.sample_at, now): return self.stop('Suspend or monitoring interruption detected.')
             if self.detect(): return self.stop('Competing cooling controller appeared.')
@@ -786,8 +883,10 @@ class StaticWatch:
                 return self.stop('Supervised firmware curve changed or disappeared.')
             obs=self.observe(dev)
             raw,maximum,temp,rpm,zero=(obs.get(k) for k in ('pwm_raw','pwm_max','hotspot','fan_rpm','zero_rpm_enabled'))
+            previous=self.sample_at
             self.sample_at=self.clock()
-            if (interrupted_sample(now, self.sample_at) or invalid_idle_reading(obs, self.last.get('observation'))
+            if (self.sample_at >= min(self.deadline,self.expires) or self.sample_at<now
+                    or interrupted_sample(previous,self.sample_at) or invalid_idle_reading(obs, self.last.get('observation'))
                     or zero is not (None if self.no_zero else self.curve['zero'] if self.curve else False)
                     or (self.no_zero and not zero_control_absent(dev))):
                 return self.stop('Cooling safety limit or missing telemetry.')
@@ -801,7 +900,7 @@ class StaticWatch:
         except Exception as e: return self.stop('Cooling watchdog error: '+str(e)[:300])
     def heartbeat(self):
         result=self.tick()
-        if self.pci is not None: self.deadline=self.clock()+60
+        if self.pci is not None: self.deadline=min(self.expires,self.sample_at+60)
         return result
 
 # A transient, machine-wide service, not a boot service. No user-writable root script.
@@ -822,19 +921,31 @@ def systemwide_state(runner=subprocess.run):
 def systemwide_busy():
     return systemwide_state() not in ('unsupported','inactive','failed')
 
-def systemwide_status():
-    state=systemwide_state(); info={}
+def _systemwide_detail():
+    """Only use the regular status file written by the root-owned worker."""
     try:
-        path=SYSTEM_DIR/'status.json'
-        st=path.stat()
-        if st.st_uid==0 and st.st_size<65536 and not st.st_mode & 0o022:
-            info=json.loads(path.read_text())
-            if not isinstance(info,dict): info={}
-    except (OSError,ValueError): pass
+        directory=SYSTEM_DIR.lstat()
+        if not stat.S_ISDIR(directory.st_mode) or directory.st_uid!=0 or directory.st_mode & 0o022:
+            return {}
+        fd=os.open(SYSTEM_DIR/'status.json',os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd,'rb') as f:
+            st=os.fstat(f.fileno())
+            if not stat.S_ISREG(st.st_mode) or st.st_uid!=0 or st.st_size>=65536 or st.st_mode & 0o022:
+                return {}
+            info=json.loads(f.read(65536))
+        if not isinstance(info,dict): return {}
+        validate_pci(info.get('pci'))
+        return info
+    except (OSError,ValueError,RecursionError):
+        return {}
+
+def systemwide_status():
+    state=systemwide_state(); info=_systemwide_detail()
     active=state in ('active','activating','deactivating','reloading','refreshing')
     fresh=active and type(info.get('updated')) in (int,float) and 0<=lease_clock()-info['updated']<12
     return {'ok':state not in ('unknown','failed'), 'systemwide':active,'state':state,
-            'holding':bool(fresh and info.get('holding')), 'detail':info if fresh or not active else {},
+            'holding':bool(state=='active' and fresh and info.get('holding') is True and info.get('ok') is True),
+            'detail':info if fresh or not active else {},
             'message':('Background GPU cooling: '+str(info.get('message','Starting / checking…')) if fresh else
                 'Background GPU service running; awaiting fresh telemetry.' if active else
                 'Background GPU cooling unavailable on this system.' if state=='unsupported' else
@@ -868,14 +979,32 @@ def systemwide_start(data,runner=subprocess.run):
     return {'ok':True,'holding':False,'systemwide':True,'message':'Background GPU service launched; verifying fan response for 40 seconds. Idle testing only.'}
 
 def systemwide_stop(runner=subprocess.run):
-    if systemwide_state() not in ('inactive','failed'):
+    requested=systemwide_state() not in ('inactive','failed')
+    # Never block an emergency stop on missing status. Require the worker
+    # to report recovery for the same GPU before crediting the command.
+    before=_systemwide_detail().get('pci') if requested else None
+    started=lease_clock()
+    if requested:
         proc=runner([SYSTEM_CTL,'stop',SYSTEM_UNIT],capture_output=True,text=True,timeout=100)
         if proc.returncode: raise ValueError('Background GPU stop failed: '+proc.stderr.strip()[:500])
-    result=systemwide_status(); detail=result.get('detail',{})
-    recovered=bool(detail.get('recovery',{}).get('ok')) if isinstance(detail.get('recovery'),dict) else False
-    if not recovered: recovered=bool((detail.get('result',{}).get('response_check',{}).get('recovery') or {}).get('ok'))
-    result['ok']=not result['systemwide'] and recovered
-    result['message']+=' '+('Factory reset commands accepted; verify physical cooling.' if recovered else 'Factory recovery not confirmed; restore factory cooling and verify before use.')
+    result=systemwide_status()
+    detail=result.get('detail')
+    # systemd retains the status file. A previous session's reset cannot
+    # establish that this stop completed, even if the service is inactive.
+    detail=detail if isinstance(detail,dict) else {}
+    updated=detail.get('updated')
+    recovery=detail.get('recovery')
+    if recovery is None:
+        report=detail.get('result')
+        check=report.get('response_check') if isinstance(report,dict) else None
+        recovery=check.get('recovery') if isinstance(check,dict) else None
+    accepted=(requested and before is not None and detail.get('pci')==before
+              and result.get('state')=='inactive' and result.get('systemwide') is False
+              and detail.get('holding') is False and type(updated) in (int,float)
+              and started<=updated and 0<=lease_clock()-updated<12
+              and isinstance(recovery,dict) and recovery.get('ok') is True)
+    result['ok']=accepted
+    result['message']+=' '+('Factory reset commands accepted; verify physical cooling.' if accepted else 'Factory recovery not confirmed; restore factory cooling and verify before use.')
     return result
 
 def systemwide_worker(data):
@@ -892,15 +1021,15 @@ def systemwide_worker(data):
         if stopping: return
         if spec.get('zero') is not False: raise ValueError('Zero RPM must be disabled for background GPU testing.')
         result=managed_apply(pci,'curve_hold',spec,data.get('stop_lact') is True,
-            apply=lambda pci,op,points,conflicts:apply_checked(pci,op,points,conflicts,allow_hold=True))
+            apply=lambda pci,op,points,conflicts:apply_checked(pci,op,points,conflicts,allow_hold=True,cancelled=lambda:stopping),
+            cancelled=lambda:stopping)
         if not result.get('ok') or not result.get('holding'):
-            systemwide_write({'holding':False,'message':result.get('message','Curve verification failed.'),'result':result}); return
-        if result.get('zero_control_absent'): watch.start(pci,spec,no_zero=True)
-        else: watch.start(pci,spec)
+            systemwide_write({'holding':False,'pci':pci,'message':result.get('message','Curve verification failed.'),'result':result}); return
+        watch.start(pci,spec,no_zero=result.get('zero_control_absent',False),baseline=result.get('observation'))
         previous=lease_clock()
         while watch.pci is not None and not stopping:
             now=lease_clock()
-            if now-previous>12:
+            if interrupted_sample(previous,now):
                 watch.stop('Suspend or monitoring interruption detected.'); break
             previous=now
             state=watch.heartbeat()
@@ -908,7 +1037,7 @@ def systemwide_worker(data):
             if not state.get('holding'): break
             time.sleep(2)
     except Exception as e:
-        systemwide_write({'holding':False,'message':'Background GPU cooling error: '+str(e)[:500]})
+        systemwide_write({'holding':False,'pci':data.get('pci'),'message':'Background GPU cooling error: '+str(e)[:500]})
     finally:
         if watch.pci is not None:
             watch.stop('Background GPU cooling stopped.')
@@ -920,6 +1049,12 @@ def serve_admin_session(connection=None):
     def terminate(signum,frame): raise SystemExit(0)
     signal.signal(signal.SIGTERM,terminate); signal.signal(signal.SIGHUP,terminate)
     watch=StaticWatch(); last_activity=lease_clock(); idle_timeout=900; pending=b''
+    def disconnected():
+        # The protocol allows one outstanding request. An input EOF, queued
+        # bytes or a lost peer during verification must end the check.
+        channel=sys.stdin if connection is None else connection
+        try: return bool(pending or select.select([channel],[],[],0)[0])
+        except (OSError,ValueError): return True
     try:
         while True:
             if watch.pci is not None: watch.tick()
@@ -955,6 +1090,7 @@ def serve_admin_session(connection=None):
                     idle_timeout=7200
                     result={'ok':True,'message':'GPU administrator approval unlocked for up to two hours of inactivity or app exit.'}
                 elif operation=='systemwide_start':
+                    validate_pci(data.get('pci'))
                     if watch.pci is not None:
                         previous=watch.stop('Previous supervised cooling stopped.')
                         if not previous['ok']: raise ValueError(previous['message'])
@@ -963,14 +1099,18 @@ def serve_admin_session(connection=None):
                 elif operation=='static_status': result=watch.heartbeat()
                 elif operation=='static_stop': result=watch.stop('Supervised cooling stopped.')
                 else:
+                    # A malformed request must not interrupt a legitimate watch.
+                    validate_pci(data.get('pci'))
                     if systemwide_busy(): raise ValueError('Stop background GPU cooling before changing GPU settings.')
                     if watch.pci is not None:
                         previous=watch.stop('Previous supervised cooling stopped.')
                         if not previous['ok']: raise ValueError(previous['message'])
+                    cancel=disconnected if operation in _BOUNDED_CHECKS else None
                     result=managed_apply(data['pci'],operation,data.get('points'),data.get('stop_lact') is True,
-                        apply=lambda pci,op,points,conflicts:apply_checked(pci,op,points,conflicts,allow_hold=True))
+                        apply=lambda pci,op,points,conflicts:apply_checked(pci,op,points,conflicts,allow_hold=True,cancelled=cancel),
+                        cancelled=cancel)
                     if operation in ('static_hold','curve_hold') and result.get('holding') and result.get('ok'):
-                        watch.start(data['pci'],data['points'],no_zero=result.get('zero_control_absent',False),idle_stopped=bool((result.get('response_check',{}).get('samples') or [{}])[-1].get('zero_idle')))
+                        watch.start(data['pci'],data['points'],baseline=result.get('observation'),no_zero=result.get('zero_control_absent',False),idle_stopped=bool((result.get('response_check',{}).get('samples') or [{}])[-1].get('zero_idle')))
             except (ValueError,OSError,KeyError,TypeError,IndexError,subprocess.SubprocessError) as e:
                 result={'ok':False,'error':str(e)[:1500]}
             result['idle_timeout_seconds']=idle_timeout
@@ -1038,6 +1178,30 @@ def request_fan_control(data,demo=False):
     if demo: raise ValueError('GPU writes are disabled in demo mode.')
     if data.get('confirmed') is not True: raise ValueError('Confirm GPU cooling change first.')
     operation=data.get('operation')
+    if operation!='cancel_check' and 'check_id' not in data:
+        return _request_fan_control(data,demo)
+    pci,request=data.get('pci'),data.get('check_id')
+    validate_pci(pci)
+    if not isinstance(request,str) or not re.fullmatch('[a-zA-Z0-9_-]{1,64}',request):
+        raise ValueError('Invalid GPU check identifier.')
+    key=pci,request
+    with _CHECK_LOCK:
+        if operation=='cancel_check':
+            event=_ACTIVE_CHECKS.get(key)
+            if event is None: return {'ok':False,'message':'No matching check in progress. Verify cooling.'}
+            event.set()
+            return {'ok':True,'message':'Stop requested. Await the recovery report and verify cooling.'}
+        if not isinstance(operation,str) or operation not in _BOUNDED_CHECKS or _ACTIVE_CHECKS:
+            raise ValueError('Cannot start this GPU check.')
+        event=_ACTIVE_CHECKS[key]=threading.Event()
+    try:
+        return _request_fan_control(data,demo,cancelled=event.is_set)
+    finally:
+        with _CHECK_LOCK: _ACTIVE_CHECKS.pop(key,None)
+
+
+def _request_fan_control(data,demo,cancelled=None):
+    operation=data.get('operation')
     if isinstance(operation,str) and operation in PERMANENT_SETUP_OPERATIONS:
         return request_permanent_setup(data,demo)
     if PERMANENT_SETUP_BUSY.is_set() and operation not in ('admin_status','systemwide_status'):
@@ -1092,13 +1256,25 @@ def request_fan_control(data,demo=False):
         stop_lact=data.get('stop_lact') is True
         # Recovery may need access to other fan attributes, so authorize the whole bounded operation.
         recovery_paths=factory_paths(path.parent.parent.parent) if operation in ('apply','minimum_pwm','factory_reset','static_test','static_hold','curve_hold') else [zp]
-        if operation not in ('static_hold','curve_hold') and _SESSION is None and not stop_lact and os.access(zp,os.W_OK) and all(os.access(p,os.W_OK) for p in recovery_paths): return apply_checked(pci,operation,points,conflicts=detected_conflicts)
+        if cancelled and cancelled(): raise ValueError('GPU check cancelled before writing.')
+        if operation not in ('static_hold','curve_hold') and _SESSION is None and not stop_lact and os.access(zp,os.W_OK) and all(os.access(p,os.W_OK) for p in recovery_paths):
+            if operation not in _RESTORE_OPERATIONS and (running:=detected_conflicts()):
+                raise ValueError('Stop competing cooling software first: '+', '.join(running))
+            return apply_checked(pci,operation,points,conflicts=_observed_conflicts,cancelled=cancelled)
         pkexec='permanent' if permanent_available() else shutil.which('pkexec')
         if not pkexec or not Path('/usr/bin/python3').is_file(): raise ValueError('Administrator authorization unavailable (pkexec required). No permissions changed.')
         # One explicit authentication, isolated Python, no shell or user site imports.
         # The elevated code revalidates the target, limits and conflicts independently.
         code=Path(__file__).read_text()
         payload=json.dumps({'pci':pci,'operation':operation,'points':points,'stop_lact':stop_lact})
+        if cancelled:
+            temporary=data.get('remember_admin') is not True and (_SESSION is None or _SESSION.poll() is not None or pkexec=='permanent')
+            try:
+                result=session_request(pkexec,code,payload,cancelled=cancelled)
+                if temporary: result['admin_session']=False
+                return result
+            finally:
+                if temporary: close_admin_session()
         if data.get('remember_admin') is True or _SESSION is not None or pkexec=='permanent':
             try: return session_request(pkexec,code,payload)
             finally:

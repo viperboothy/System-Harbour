@@ -49,10 +49,11 @@ class CoolingTools(TestCase):
         c.demo=True
         with self.assertRaises(ValueError):calibrate(c,dict(group='radiator',confirmed=True,radiator_confirmed=True),sleep=lambda _:None)
         c.run.assert_not_called()
-    def test_motherboard_whitelist_and_restore(self):
+    @patch('cooling_tools.board_header', return_value='case')
+    def test_motherboard_whitelist_and_restore(self, qualified):
         with TemporaryDirectory() as d:
             root=Path(d);dev=root/'hwmon1';dev.mkdir()
-            for name,value in [('name','nct6799'),('fan2_input','750'),('pwm2_enable','5')]: (dev/name).write_text(value)
+            for name,value in [('name','nct6799'),('fan2_input','750'),('pwm2_enable','5'),('pwm2_mode','1')]: (dev/name).write_text(value)
             other=root/'hwmon2';other.mkdir();(other/'name').write_text('amdgpu');(other/'fan1_input').write_text('900')
             rows=motherboard_channels(root);self.assertEqual(len(rows),1);self.assertTrue(rows[0]['boost'])
             with patch('cooling_tools.competing_board_control',return_value=False):

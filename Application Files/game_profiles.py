@@ -1,11 +1,13 @@
 """Local Steam game detection and opt-in master lighting and manually applied cooling profiles. No Steam API or network."""
 import json
+import hashlib
 from datetime import datetime
 from copy import deepcopy
 import os
 from pathlib import Path
 import re
 import stat
+import subprocess
 import fcntl
 from contextlib import contextmanager
 import threading
@@ -23,6 +25,18 @@ def lighting(s):
     return {k:s[k] for k in ('color','brightness','effect','off')}
 
 DEFAULT_NAME='Default'
+_CONTAINERS=(dict,list)
+
+def _snapshot(value):
+    """Copy the mutable containers in the validated, JSON-only public state."""
+    if type(value) is dict:
+        result=value.copy()
+        for k,v in value.items():
+            if type(v) in _CONTAINERS:result[k]=_snapshot(v)
+        return result
+    if type(value) is list:return [_snapshot(v) if type(v) in _CONTAINERS else v for v in value]
+    return value
+
 
 def default_cooling():
     return {'preset':'balanced','gpu':True,'radiator':True,'caseFans':True,
@@ -63,6 +77,8 @@ def combined_profile(value):
         out['dashboardDraft']=dashboard_draft(value['dashboardDraft'])
     if 'display' in value:
         out['display']=validate_display(value['display'])
+    if 'presentation' in value:
+        out['presentation']=validate_presentation(value['presentation'])
     if 'individualLighting' in value:
         from beta_features import validate_devices
         out['individualLighting']=validate_devices(value['individualLighting'])
@@ -110,13 +126,15 @@ def steam_library(home=None):
             except OSError: pass
     return games
 
-def running_games(proc=Path('/proc'),uid=None,pid=None):
+def running_games(proc=Path('/proc'),uid=None,pid=None,ignored=()):
     uid=os.getuid() if uid is None else uid
     found=set()
     for p in ([Path(proc)/str(pid)] if pid is not None else Path(proc).iterdir()):
         if not p.name.isdigit(): continue
         try:
             if p.stat().st_uid!=uid: continue
+            if ignored and set(running_applications(proc,uid,p.name))&set(ignored):
+                continue
             # Do not retain or report any other environment variables.
             with (p/'environ').open('rb') as f: data=f.read(1024*1024)
             for field in data.split(b'\0'):
@@ -172,6 +190,58 @@ def scheduled_profile(schedule, now=None):
     start,end=schedule['start'],schedule['end']
     active=start<=now<end if start<end else now>=start or now<end
     return schedule['profile'] if active else None
+
+# Desktop composition is independent of Kraken I/O. Links are for editing only.
+LCD_TEMPLATES=('classic','dual','cooling','gaming','usage','clock','image','gif','minimal','custom')
+LCD_SOURCES=('cpu','gpuCore','gpuHotspot','gpuMemory','cpuLoad','gpuLoad','memoryPercent',
+             'vramPercent','liquid','pump','rad','rpm','power','fps')
+
+
+def validate_lcd_layout(row):
+    fields={'name','template','primary','secondary','font','size','x','y','accent','text','background',
+            'gauge','graph','rotation','caption','day','night','start','end'}
+    if not isinstance(row,dict) or set(row)!=fields:
+        raise ValueError('Invalid layout fields.')
+    for field in ('name','caption'):
+        text=row[field]
+        if (not isinstance(text,str) or len(text)>(48 if field=='name' else 24)
+                or text!=text.strip() or not text.isprintable() or (field=='name' and not text)):
+            raise ValueError('Use a short single-line name and optional caption.')
+    if (row['template'] not in LCD_TEMPLATES or row['primary'] not in LCD_SOURCES
+            or row['secondary'] not in LCD_SOURCES or row['font'] not in ('sans-serif','serif','monospace')
+            or type(row['gauge']) is not bool or type(row['graph']) is not bool):
+        raise ValueError('Choose supported sensors, template and typeface.')
+    for field,lo,hi in [('size',48,144),('x',-90,90),('y',-90,90),('day',0,100),('night',0,100)]:
+        if type(row[field]) is not int or not lo<=row[field]<=hi:
+            raise ValueError(f'{field} must be a whole number from {lo} to {hi}.')
+    if type(row['rotation']) is not int or row['rotation'] not in (0,90,180,270):
+        raise ValueError('Choose a quarter turn, half turn, or no rotation.')
+    for field in ('accent','text','background'):
+        if not isinstance(row[field],str) or not re.fullmatch('#[0-9a-fA-F]{6}',row[field]):
+            raise ValueError('Choose valid RGB colours.')
+    schedule_settings(dict(profile='layout',start=row['start'],end=row['end']),{'layout'})
+    return dict(row)
+
+
+def validate_lcd_workspace(value):
+    if (not isinstance(value,dict) or set(value)!={'layouts','links'} or not isinstance(value['layouts'],list)
+            or len(value['layouts'])>48 or not isinstance(value['links'],dict) or len(value['links'])>100):
+        raise ValueError('Choose up to 48 layouts and 100 profile links.')
+    layouts=[validate_lcd_layout(row) for row in value['layouts']]
+    names={row['name'] for row in layouts}
+    if len({name.casefold() for name in names})!=len(layouts):
+        raise ValueError('Choose a distinct layout name.')
+    for name,layout in value['links'].items():
+        if (not isinstance(name,str) or not 1<=len(name)<=60 or not name.isprintable()
+                or name in ('__proto__','prototype','constructor')
+                or not isinstance(layout,str) or layout not in names):
+            raise ValueError('Link a saved layout to a profile.')
+    return dict(layouts=layouts,links=dict(value['links']))
+
+
+def brightness_at(schedule,now=None):
+    return schedule['night'] if scheduled_profile({**schedule,'profile':True},now) else schedule['day']
+
 
 def sleep_time():
     # CLOCK_BOOTTIME includes suspend on Linux, monotonic time does not.
@@ -231,8 +301,106 @@ def unique_keys(pairs):
     return data
 
 
+def extended_rules(value, profiles, applications):
+    """Explicit, local additions to the 1.9 assignment map. No actions or permissions."""
+    if not isinstance(value,dict) or set(value)-{'gamescope','resume','devices','nonsteam','launchers'}:
+        raise ValueError('Unsupported automation rule.')
+    result={}
+    for key in ('gamescope','resume'):
+        if key in value:
+            if not isinstance(value[key],str) or value[key] not in profiles:
+                raise ValueError('Choose a profile for this session rule.')
+            result[key]=value[key]
+    devices=value.get('devices',{})
+    if (not isinstance(devices,dict) or len(devices)>16 or any(
+            not isinstance(d,str) or not re.fullmatch('liquidctl-[a-f0-9]{32}',d)
+            or not isinstance(n,str) or n not in profiles for d,n in devices.items())):
+        raise ValueError('Choose a supported monitored device and a saved profile.')
+    if devices:result['devices']=dict(devices)
+    for key in ('nonsteam','launchers'):
+        choices=value.get(key,[])
+        if (not isinstance(choices,list) or len(choices)>100 or any(not application_id(k) for k in choices)
+                or len(set(choices))!=len(choices)):
+            raise ValueError('Choose distinct, exact application identities.')
+        if key=='nonsteam' and any(k not in applications for k in choices):
+            raise ValueError('Assign the non-Steam executable to a profile first.')
+        if key=='launchers' and any(k in applications for k in choices):
+            raise ValueError('Remove a launcher assignment before ignoring the launcher.')
+        if choices:result[key]=list(choices)
+    return result
+
+
+def gamescope_session(environ=None):
+    """A session hint, not a claim of focus or Steam game activity."""
+    env=os.environ if environ is None else environ
+    return any('gamescope' in env.get(key,'').casefold().split(':')
+               for key in ('XDG_CURRENT_DESKTOP','XDG_SESSION_DESKTOP'))
+
+
+def connected_profiles(controller,snapshot,required=None):
+    """Current selected, unambiguous USB sensors only. A miss is not a rescan."""
+    from hardware_capabilities import device_catalogue
+    if (not snapshot or snapshot.get('busy') or snapshot.get('stale')
+            or ('sensor_generation' in snapshot and snapshot['sensor_generation']!=getattr(controller,'sensor_generation',None))
+            or getattr(controller,'override',False)):
+        return None
+    catalogue=device_catalogue(getattr(controller,'devices',()),{})
+    names={d['model']:d['identity'] for d in catalogue if d['available'] and 'monitoring' in d['features']}
+    found={}
+    uncertain=False
+    for role in ('nzxt-kraken','nzxt-fan-hub'):
+        reading=snapshot.get('readings',{}).get(role,{})
+        device=reading.get('device')
+        selected=getattr(controller,'selected',{}).get(role)
+        if not selected or selected not in names:continue
+        identity=names[selected]
+        if required is not None and identity not in required:continue
+        if not device and not reading:continue
+        stamp=reading.get('timestamp')
+        if (device!=selected or reading.get('ok') is not True or not reading.get('values') or type(stamp) not in (float,int)
+                or not 0<=time.time()-stamp<=12):
+            # An ambiguous *bound* reading pauses switching. Other devices
+            # may still be listed for review or used by their own rules.
+            if required is not None:return None
+            uncertain=True
+            continue
+        found[identity]=device
+    return None if uncertain and not found else found
+
+
+def validate_presentation(value):
+    if (not isinstance(value,dict) or set(value)!={'template','monitoring','brightness'}
+            or value['template'] not in (*LCD_TEMPLATES,'off')
+            or value['monitoring'] not in ('normal','detailed','reduced')
+            or type(value['brightness']) is not int or not 0<=value['brightness']<=100):
+        raise ValueError('Choose a supported display and monitoring preference.')
+    return dict(value)
+
+
+EXAMPLES={
+    'Desktop':(35,50,'clock','fixed','normal','balanced'),
+    'Gaming':(100,100,'dual','rainbow','detailed','performance'),
+    'Cinema':(0,10,'image','fixed','reduced','quiet'),
+    'Overnight':(0,0,'off','fixed','reduced','quiet'),
+}
+
+
+def example_profile(key):
+    if not isinstance(key,str) or key not in EXAMPLES:
+        raise ValueError('Choose a profile example.')
+    rgb,level,template,effect,monitoring,preset=EXAMPLES[key]
+    return {**default_profile(),'brightness':rgb,'off':rgb==0,'effect':effect,
+            'cooling':{**default_cooling(),'preset':preset,'gpu':False,'caseFans':False,'radiator':False},
+            'presentation':dict(template=template,monitoring=monitoring,brightness=level),
+            'brightnessEnabled':False,'displayEnabled':False}
+
+
 class GameProfiles:
-    def __init__(self,controller):
+    def __init__(self,controller,snapshot=None):
+        self._snapshot=snapshot
+        self._last_sleep=sleep_time()
+        self._resumed=False
+        self.decision=None
         self.controller=controller; self.lock=threading.RLock(); self.apply_lock=threading.RLock()
         self.path=controller.config/('demo-game-profiles.json' if controller.demo else 'game-profiles.json')
         self.data={'profiles':{DEFAULT_NAME:default_profile()},'games':{},'applications':{},'desktop':DEFAULT_NAME,
@@ -243,7 +411,10 @@ class GameProfiles:
         self.display_status=None
         self.display_revision=0
         self._screen_job=None
+        self._dimmer=None
+        self.dimmer_status='Brightness schedule off.'
         self.events=[]
+        self.event_revision=0
         self.lighting_report=None
         self.hold=None
         self.conflict_status=None
@@ -315,6 +486,7 @@ class GameProfiles:
             ManagedRGB.atomic_json(self.path,data)
             self._identity=store_identity(self.path)
             self.revision+=1
+            self._stop_brightness()
 
     def recover(self,confirmed):
         from reliability import archive_original, prefix
@@ -334,11 +506,14 @@ class GameProfiles:
             self.data=recovered
             self.recovery=None
             self.revision+=1
+            self._stop_brightness()
             self.status='Recovered valid profiles. Automation is off. Original retained in backups as '+saved.name+'.'
             return self.state()
     @staticmethod
     def validate(d):
         if not isinstance(d,dict) or not isinstance(d.get('profiles'),dict) or not isinstance(d.get('games'),dict) or type(d.get('enabled')) is not bool: raise ValueError('Invalid profiles.')
+        if 'schema' in d and (type(d['schema']) is not int or d['schema']!=1):
+            raise ValueError('Unsupported profile format. Keep the original file.')
         profiles=d['profiles']; games=d['games']; applications=d.get('applications',{}); desktop=d.get('desktop','')
         if not isinstance(applications,dict) or len(applications)>1000 or any(not application_id(k) or not isinstance(v,str) or v not in profiles for k,v in applications.items()): raise ValueError('Invalid application assignments.')
         if len(profiles)>100 or len(games)>1000 or any(not isinstance(k,str) or not k.strip() or len(k)>60 or k in ('__proto__','constructor','prototype') for k in profiles): raise ValueError('Invalid profile names.')
@@ -351,20 +526,32 @@ class GameProfiles:
             if type(d.get(key,False)) is not bool: raise ValueError('Invalid display switching option.')
             out[key]=d.get(key,False)
         if d.get('schedule') is not None: out['schedule']=schedule_settings(d['schedule'],profiles)
+        if 'automation' in d:
+            rules=extended_rules(d['automation'],profiles,applications)
+            if rules:out['automation']=rules
         return out
-    def state(self):
+    def state(self,known_library=None):
         with self.lock:
             # Do not send large graphics with profile lists or recurring status polls.
-            profiles={name:{**{k:v for k,v in p.items() if k!='display'},**({'display':display_summary(p['display'])} if 'display' in p else {})} for name,p in self.data['profiles'].items()}
-            return deepcopy({**self.data,'profiles':profiles,'status':self.status,'active':self.active,'cooling_status':self.cooling_status,'switch_revision':self.switch_revision,
+            library_revision=f'{self.revision}.{self.event_revision}'
+            library={}
+            if known_library!=library_revision:
+                profiles={name:{**{k:v for k,v in p.items() if k!='display'},**({'display':display_summary(p['display'])} if 'display' in p else {})} for name,p in self.data['profiles'].items()}
+                library={**self.data,'profiles':profiles,'events':self.events}
+            screen=self.data['profiles'].get(self.active,{}).get('display')
+            matched=(screen['device']==getattr(self.controller,'selected',{}).get('nzxt-kraken')) if screen else None
+            return _snapshot({**library,'library_revision':library_revision,'display_matches':matched,'status':self.status,'active':self.active,'cooling_status':self.cooling_status,'switch_revision':self.switch_revision,
                              'lighting_dashboard':self.lighting_dashboard,'trigger':self.trigger,'lighting_report':self.lighting_report,
+                             'decision':self.decision,'debounce_samples':min(2,self.samples),
+                             'gamescope_session':gamescope_session(),
                              'foreground_supported':foreground_supported(),'detection_reason':self.detection_reason,
+                             'brightness_scheduled':bool(self._dimmer),'dimmer_status':self.dimmer_status,
                              'hold':self.hold,'recovery':self.recovery,'profile_revision':self.revision,
-                             'display_revision':self.display_revision,'display_status':self.display_status,'events':self.events})
+                             'display_revision':self.display_revision,'display_status':self.display_status})
     def save(self,d,capture=None,expected_revision=None):
         with self.apply_lock,self.lock:
             if self.recovery: raise ValueError(self.status)
-            if expected_revision is not None and expected_revision!=self.revision:
+            if expected_revision is not None and (type(expected_revision) is not int or expected_revision!=self.revision):
                 raise ValueError('Profiles have changed. Refresh before saving.')
             # A partial or stale client save must never erase or reset Default.
             # An explicit replacement is still allowed so users can customise it.
@@ -379,7 +566,7 @@ class GameProfiles:
                     p={k:v for k,v in p.items() if k!='display'}
                     old=self.data['profiles'].get(name,{})
                     if 'display' in old: p['display']=old['display']
-                    for key in ('brightnessEnabled','displayEnabled','individualLighting'):
+                    for key in ('brightnessEnabled','displayEnabled','individualLighting','presentation'):
                         if key not in p and key in old: p[key]=old[key]
                     if 'thermalLighting' in old and 'thermalLighting' not in p: p['thermalLighting']=old['thermalLighting']
                     if 'dashboardDraft' in old and 'dashboardDraft' not in p: p['dashboardDraft']=old['dashboardDraft']
@@ -399,6 +586,16 @@ class GameProfiles:
                     d['profiles'][capture['name']]['display']={'device':device,'brightness':capture['brightness'],'record':record}
             if isinstance(d,dict) and 'applications' not in d: d={**d,'applications':{k:v for k,v in self.data['applications'].items() if v in d.get('profiles',{})}}
             if isinstance(d,dict) and isinstance(d.get('schedule'),dict) and isinstance(d['schedule'].get('profile'),str) and d['schedule']['profile'] not in d.get('profiles',{}): d={**d,'schedule':None}
+            # Only edit_rules creates a new binding. Ordinary profile edits
+            # preserve rules and drop references to removed targets.
+            if isinstance(d,dict) and isinstance(d.get('profiles'),dict) and isinstance(d.get('applications',{}),dict):
+                rules=deepcopy(self.data.get('automation',{}))
+                for field in ('gamescope','resume'):
+                    if field in rules and rules[field] not in d['profiles']:del rules[field]
+                if 'devices' in rules:rules['devices']={k:v for k,v in rules['devices'].items() if v in d['profiles']}
+                if 'nonsteam' in rules:rules['nonsteam']=[k for k in rules['nonsteam'] if k in d.get('applications',{})]
+                if 'launchers' in rules:rules['launchers']=[k for k in rules['launchers'] if k not in d.get('applications',{})]
+                d={**d,'automation':rules}
             d=self.validate(d)
             self._persist(d)
             previous,self.data=self.data,d
@@ -417,6 +614,53 @@ class GameProfiles:
             elif d['desktop']!=previous['desktop'] and self.last=='desktop':
                 self.last=None; self.candidate=None; self.samples=0
         return self.state()
+
+    def automation_edit(self,data):
+        """Edit profiles under revision control. No hardware commands on this path."""
+        with self.apply_lock,self.lock:
+            if self.recovery:raise ValueError(self.status)
+            if type(data.get('revision')) is not int or data['revision']!=self.revision:
+                raise ValueError('Profiles changed. Review your choices again.')
+            op=data['operation']
+            next_data=deepcopy(self.data)
+            profiles=next_data['profiles']
+            name=data.get('name')
+            if op=='add_example' and set(data)=={'operation','name','example','revision'}:
+                if (not isinstance(name,str) or not name.isprintable() or not name.strip() or name!=name.strip()
+                        or any(n.casefold()==name.casefold() for n in profiles)):
+                    raise ValueError('Enter a distinct profile name. Existing profiles stay unchanged.')
+                profiles[name]=example_profile(data['example'])
+            elif op=='edit_presentation' and set(data)=={'operation','name','presentation','revision'}:
+                if not isinstance(name,str) or name not in profiles:
+                    raise ValueError('Choose a profile for the design.')
+                if data['presentation'] is None:profiles[name].pop('presentation',None)
+                else:profiles[name]['presentation']=validate_presentation(data['presentation'])
+            elif op=='edit_rules' and set(data)=={'operation','rules','revision'}:
+                rules=extended_rules(data['rules'],profiles,next_data['applications'])
+                old=self.data.get('automation',{}).get('devices',{})
+                # Missing devices may keep an existing binding, never acquire one.
+                for key,profile in rules.get('devices',{}).items():
+                    if old.get(key)!=profile and key not in (self.connections() or {}):
+                        raise ValueError('The selected device must still have fresh readings.')
+                if rules:next_data['automation']=rules
+                else:next_data.pop('automation',None)
+            else:raise ValueError('Choose one supported profile edit.')
+            next_data=self.validate(next_data)
+            self._persist(next_data)
+            self.data=next_data
+            if op=='edit_rules':
+                self._resumed=False
+                self.decision=None
+                self.candidate=None
+                self.samples=0
+                self._last_sleep=sleep_time()
+                self._wake=None
+            return self.state()
+
+    def connections(self,required=None):
+        if self._snapshot is None:return {}
+        try:return connected_profiles(self.controller,self._snapshot(),required)
+        except (AttributeError,OSError,KeyError,TypeError,ValueError,RuntimeError):return None
 
     def organise(self,operation,source,destination,expected_revision):
         """Copy private media server-side. Renaming must not replay a switch."""
@@ -439,6 +683,10 @@ class GameProfiles:
                 del profiles[source]
                 for group in ('games','applications'):
                     data[group]={k:destination if v==source else v for k,v in data[group].items()}
+                rules=data.get('automation',{})
+                for key in ('gamescope','resume'):
+                    if rules.get(key)==source:rules[key]=destination
+                if 'devices' in rules:rules['devices']={k:destination if v==source else v for k,v in rules['devices'].items()}
                 if data['desktop']==source: data['desktop']=destination
                 if data.get('schedule',{}).get('profile')==source: data['schedule']['profile']=destination
             data=self.validate(data)
@@ -459,6 +707,7 @@ class GameProfiles:
                 raise
             self.data=data
             if rename:
+                if self.decision and self.decision['target']==source:self.decision['target']=destination
                 if self.active==source:
                     self.active=destination
                     if self.hold: self.hold['name']=destination
@@ -467,11 +716,14 @@ class GameProfiles:
                     self.status='Active profile renamed to '+destination+'. Hardware unchanged.'
                 for field in ('candidate','last'):
                     key=getattr(self,field)
-                    if key in ('profile:'+source,'schedule:'+source):
+                    if key in (prefix+':'+source for prefix in ('profile','schedule','gamescope','device','resume')):
                         setattr(self,field,key.split(':',1)[0]+':'+destination)
             return self.state()
 
     def _reset_detector(self):
+        self._last_sleep=sleep_time()
+        self._resumed=False
+        self.decision=None
         self.last=None; self.candidate=None; self.samples=0
         self.hold=None; self.conflict_status=None
         self.status='Waiting for game or application detection' if self.data['enabled'] else 'Automatic switching off'
@@ -525,9 +777,87 @@ class GameProfiles:
                 self._clear_screen()
             return self.state()
 
+    def brightness_schedule(self,data):
+        """Session-only consent. No I/O while arming and no new polling worker."""
+        with self.apply_lock,self.lock:
+            if data=={'operation':'stop_brightness_schedule'}:
+                self._dimmer=None
+                self.dimmer_status='Schedule stopped. Last brightness retained.'
+                return self.state()
+            if (set(data)!={'operation','confirmed','name','device','day','night','start','end','revision'}
+                    or data['operation']!='brightness_schedule' or data['confirmed'] is not True
+                    or type(data['revision']) is not int or data['revision']!=self.revision):
+                raise ValueError('Review the current profile and confirm this schedule.')
+            for key in ('day','night'):
+                if type(data[key]) is not int or not 0<=data[key]<=100:
+                    raise ValueError('Choose brightness from 0 to 100%.')
+            schedule_settings(dict(profile=data['name'],start=data['start'],end=data['end']),self.data['profiles'])
+            c=self.controller
+            job=self._screen_job
+            if (not self._schedule_ready(data) or self.candidate!=self.last or self.samples<2
+                    or not job or job['pending'] or job['target']!=self.active
+                    or job['edit']!=c.lcd_edit_id or job['connection']!=c.lcd_reconnect_id
+                    or not (self.display_status or {}).get('brightness_applied')):
+                raise ValueError('Requires a stable active automatic profile with approved, accepted brightness and the same Kraken.')
+            self._dimmer={**data,'edit':c.lcd_edit_id,'connection':c.lcd_reconnect_id,
+                          'sleep':sleep_time(),'last':self.display_status['brightness']}
+            self.dimmer_status='Scheduled for '+self.active+' until this session or device changes.'
+            return self.state()
+
+    def _automation_paused(self):
+        return (self.closed.is_set() or getattr(self.controller,'setup_pending',False)
+                or bool(getattr(self.controller,'startup_blocked','')))
+
+    def _schedule_ready(self,spec):
+        c=self.controller
+        p=self.data['profiles'].get(self.active,{})
+        return (not self.recovery and not self.hold and not self._automation_paused() and not self.startup_pending
+                and self.data['enabled'] and self.data['auto_brightness'] and spec['name']==self.active
+                and self.revision==spec['revision'] and p.get('brightnessEnabled',True)
+                and spec['device'] and spec['device']==p.get('display',{}).get('device')
+                and spec['device']==getattr(c,'selected',{}).get('nzxt-kraken')
+                and getattr(c,'kraken_initialized',False) and not getattr(c,'_lcd_test',None)
+                and not getattr(getattr(c,'radiator_boost',None),'active',False))
+
+    def _run_brightness_schedule(self,now=None):
+        # Called under apply_lock only after stable debounce. Never retry a
+        # failed command or issue image, fan or lighting operations here.
+        with self.lock:
+            spec=self._dimmer
+            if not spec:return
+            c=self.controller
+            if (not self._schedule_ready(spec) or spec['edit']!=c.lcd_edit_id
+                    or spec['connection']!=c.lcd_reconnect_id or abs(sleep_time()-spec['sleep'])>1):
+                self._stop_brightness()
+                return
+            level=brightness_at(spec,now)
+            if spec['last']==level:return
+        try:
+            result=c.profile_screen({'device':spec['device'],'brightness':level,'record':None},
+                                    {'brightness'},spec['edit'],expected_connection=spec['connection'])
+            ok=result.get('brightness',('failed',))[0]=='accepted'
+        except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):
+            ok=False
+        with self.lock:
+            if not ok:
+                self._stop_brightness()
+                self.dimmer_status='Brightness unconfirmed. Schedule stopped. Verify the LCD.'
+                return
+            spec['last']=level
+            self.dimmer_status=f'Scheduled {level}% accepted. Check the physical display.'
+            if self.display_status:
+                self._publish_screen({**self.display_status,'brightness':level,'message':self.dimmer_status})
+            self._event('unchanged')
+
+    def _stop_brightness(self):
+        if self._dimmer:
+            self._dimmer=None
+            self.dimmer_status='Schedule ended after a profile, session or display change.'
+
     def _clear_screen(self):
         """Called with the profile and apply locks held. Invalidate even a successful job on edits."""
         self._screen_job=None
+        self._stop_brightness()
         if self.display_status is not None:
             self.display_status=None
             self.display_revision+=1
@@ -544,6 +874,7 @@ class GameProfiles:
                               'retries':(self.display_status or {}).get('retries',0),
                               'lighting_report':deepcopy(report)})
         del self.events[30:]
+        self.event_revision+=1
 
     def _new_screen_job(self,name,profile):
         wanted=set()
@@ -575,7 +906,7 @@ class GameProfiles:
                     results=self.controller.profile_screen(display,pending,job['edit'],resumed,allow_static=True)
                 else:
                     results=self.controller.profile_screen(display,pending,job['edit'],resumed)
-        except (ValueError,OSError,RuntimeError):
+        except (ValueError,OSError,RuntimeError,subprocess.SubprocessError):
             results={key:('failed','Kraken screen command failed.') for key in pending}
         outcomes.update(results)
         failed={k for k,r in outcomes.items() if r[0] in ('failed','busy')}
@@ -605,7 +936,7 @@ class GameProfiles:
     def _continue_screen(self,manual=False):
         """The existing three-second detector owns all retries. Never reissue successful operations."""
         job=self._screen_job
-        if not job or not job['wanted'] or not job['display'] or self.closed.is_set(): return
+        if not job or not job['wanted'] or not job['display'] or self._automation_paused(): return
         c=self.controller
         if getattr(c,'lcd_edit_id',0)!=job['edit']:
             with self.lock: self._clear_screen()
@@ -627,7 +958,7 @@ class GameProfiles:
 
     def retry_display(self,name):
         with self.apply_lock:
-            if (not self.data['enabled'] or name!=self.active or not self._screen_job or
+            if (self._automation_paused() or not self.data['enabled'] or name!=self.active or not self._screen_job or
                     self.samples<2 or self.candidate!=self.last or not (self.display_status or {}).get('retryable')):
                 raise ValueError('Select a stable, active automatic profile with a pending screen issue.')
             self._continue_screen(manual=True)
@@ -654,6 +985,9 @@ class GameProfiles:
     def apply(self,name,automatic=False,trigger=None):
         with self.apply_lock:
             with self.lock:
+                if self.closed.is_set():raise ValueError('Profile switching has stopped.')
+                if automatic and self._automation_paused():
+                    raise ValueError('Automatic switching paused until setup is complete.')
                 if self.recovery: raise ValueError(self.status)
                 if not isinstance(name,str) or name not in self.data['profiles']: raise ValueError('Unknown profile.')
                 profile=self.data['profiles'][name]
@@ -668,14 +1002,19 @@ class GameProfiles:
                     settings['individualLighting']=deepcopy(profile['individualLighting'])
                 trigger=(trigger or ('startup' if self.startup_pending else 'game')) if automatic else 'manual'
                 follow=automatic and self.data['enabled'] and any(self.data[k] for k in SCREEN_OPTIONS)
+                self._stop_brightness()
                 self._screen_job=self._new_screen_job(name,profile) if follow else None
             lighting_skipped=profile.get('lightingEnabled') is False
             display_result=self._screen_attempt(self._screen_job) if follow else None
+            # Shutdown or a settings recovery warning can arrive during an LCD transfer.
+            if self.closed.is_set() or (automatic and self._automation_paused()):
+                with self.lock:self._clear_screen()
+                raise ValueError('Profile switching stopped before lighting. Check the display.')
             try:
                 result={'ok':True,'results':[],'sync_summary':'Lighting not included in this profile.'} if lighting_skipped else self.controller.action('sync_rgb',settings)
-            except (OSError,ValueError,RuntimeError):
+            except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):
                 result={'ok':False,'results':[],'sync_summary':'RGB controller unavailable. Review Lighting.'}
-            if display and not automatic and (mode or brightness):
+            if display and not automatic and (mode or brightness) and not self.closed.is_set():
                 r=self.apply_display(display,mode,brightness)
                 display_result={**r,'mode':display_summary(display)['mode'] if mode else None,'target':name,
                                 'state':'accepted' if r['ok'] else 'failed','retries':0,'retryable':False}
@@ -732,23 +1071,75 @@ class GameProfiles:
     def tick(self,ids,applications=()):
         with self.apply_lock:
             with self.lock:
-                if self.startup_pending or not self.data['enabled']: return
+                if self._automation_paused():
+                    self._clear_screen()
+                    self._wake=None
+                    self.candidate=None;self.samples=0;self.decision=None
+                    return
+                if self.startup_pending or not self.data['enabled'] or self.recovery:return
+                self.decision=None
                 if self.hold:
                     if self.hold['until'] is None or time.time()<self.hold['until']: return
                     self._reset_detector()
+                changes=self.data.get('automation',{})
+                sampled_sleep=sleep_time()
+                if 'resume' in changes and sampled_sleep-self._last_sleep>1:
+                    self._resumed=True
+                self._last_sleep=sampled_sleep
                 mapped=sorted(set(ids)&self.data['games'].keys())
-                apps=sorted(set(applications)&self.data['applications'].keys())
+                apps=sorted((set(applications)-set(changes.get('launchers',())))&self.data['applications'].keys())
                 targets={self.data['games'][k] for k in mapped}|{self.data['applications'][k] for k in apps}
+                nonsteam=bool(set(apps)&set(changes.get('nonsteam',())))
+                detected=', '.join(['Steam '+v for v in mapped]+[Path(k.replace(chr(92),'/')).name for k in apps])[:180]
                 self.detection_reason=('Foreground' if self.data['foreground_only'] else 'Running')+(
-                    ' · '+', '.join(['Steam '+v for v in mapped]+[Path(k.replace(chr(92),'/')).name for k in apps])[:180]
-                    if targets else ' · no assigned game or app')
+                    ' · '+detected if targets else ' · no assigned game or app')
+                if targets:self._resumed=False
                 if len(targets)>1:
                     # Pause retries until a single target has been stable for two full samples.
                     if self.conflict_status is None: self.conflict_status=self.status
                     self.candidate=None; self.samples=0; self.status='Multiple assigned games or applications running; profile unchanged'; return
                 scheduled=scheduled_profile(self.data.get('schedule')) if not targets else None
-                name=next(iter(targets)) if targets else scheduled or self.data['desktop']
-                key='profile:'+name if targets else 'schedule:'+name if scheduled else 'desktop'
+                matches=set()
+                if not targets and changes.get('devices'):
+                    present=self.connections(changes['devices'])
+                    if present is None:
+                        self.candidate=None;self.samples=0
+                        self.detection_reason='Device readings unavailable. Waiting for fresh monitoring before switching.'
+                        return
+                    matches={v for k,v in changes['devices'].items() if k in present}
+                    if matches:self._resumed=False
+                    if len(matches)>1:
+                        self.candidate=None;self.samples=0
+                        self.detection_reason='Connected devices request different profiles. Selection unchanged.'
+                        return
+                # Higher-priority work consumes a wake event. It must not launch
+                # a delayed resume profile after the user has left a game.
+                if scheduled:self._resumed=False
+                if targets:
+                    name=next(iter(targets))
+                    trigger='game' if mapped else 'nonsteam' if nonsteam else 'application'
+                    key='profile:'+name
+                elif matches:
+                    name=next(iter(matches));trigger='device';key='device:'+name
+                elif scheduled:
+                    name=scheduled;trigger='schedule';key='schedule:'+name
+                elif self._resumed and changes.get('resume'):
+                    name=changes['resume'];trigger='resume';key='resume:'+name
+                elif changes.get('gamescope') and gamescope_session():
+                    name=changes['gamescope'];trigger='gamescope';key='gamescope:'+name
+                else:
+                    name=self.data['desktop'];trigger='desktop';key='desktop'
+                self.decision={'target':name,'trigger':trigger,'reason':self.detection_reason if targets else
+                    {'device':'A selected device has fresh readings.','schedule':'In the local time window.',
+                     'resume':'Resume detected. Waiting for higher-priority activity.',
+                     'gamescope':'Gamescope session hint present. Gaming Mode is unconfirmed.',
+                     'desktop':'No higher priority assignment matched.'}[trigger]}
+                # Never attribute a session to an overlapping process, shared
+                # profile, executable label or path. The local timeline scopes
+                # this pseudonym again for each explicit recording opt-in.
+                if len(mapped)+len(apps)==1 and (mapped or nonsteam):
+                    ref='steam:'+mapped[0] if mapped else apps[0]
+                    self.decision['game_ref']=hashlib.sha256(ref.encode()).hexdigest()[:32]
                 if key!=self.candidate:
                     # Keep the previous job dormant during debounce. A confirmed change replaces it.
                     self.candidate=key; self.samples=1; return
@@ -758,10 +1149,10 @@ class GameProfiles:
                     self.status=self.conflict_status; self.conflict_status=None
                 same=key==self.last
                 self.last=key
-                trigger='game' if mapped else 'application' if apps else 'schedule' if scheduled else 'desktop'
             if same:
                 self._continue_screen()
-                if self._wake and sleep_time()-self._wake[0]>1:
+                self._run_brightness_schedule()
+                if self._wake and not self._automation_paused() and sleep_time()-self._wake[0]>1:
                     _,generation=self._wake
                     self._wake=None
                     try:
@@ -770,33 +1161,39 @@ class GameProfiles:
                             with self.lock:
                                 self.lighting_report=replay['lighting_report']
                                 self._event(self.lighting_report['state'],self.active,self.lighting_report)
-                    except (ValueError,OSError,RuntimeError):
+                    except (ValueError,OSError,RuntimeError,subprocess.SubprocessError):
                         with self.lock: self.status='Lighting did not resume. Verify devices and apply the desired profile.'
                 return
             try: self.apply(name,automatic=True,trigger=trigger)
             except (OSError,ValueError,RuntimeError) as e:
                 with self.lock: self.status='Profile switch failed: '+str(e)
     def start(self):
-        if self.controller.demo: return
+        if self.controller.demo or getattr(self.controller,'startup_blocked',''): return
         def loop():
             while not self.closed.wait(3):
-                if not self.controller.startup_done or not self.controller.external_startup_done: continue
+                if (not self.controller.startup_done or not self.controller.external_startup_done
+                        or self._automation_paused()): continue
                 with self.lock: enabled=self.data['enabled'] and not self.startup_pending; has_games=bool(self.data['games']); has_apps=bool(self.data['applications'])
                 if enabled:
                     try:
-                        with self.lock: focused=self.data['foreground_only']
+                        with self.lock:
+                            focused=self.data['foreground_only']
+                            ignored=self.data.get('automation',{}).get('launchers',())
+                            revision=self.revision
                         pid=foreground_pid() if focused else None
                         if focused and pid is None:
                             with self.lock:
-                                self.candidate=None; self.samples=0
+                                self.candidate=None; self.samples=0;self.decision=None
                                 self.detection_reason='Foreground window unavailable. Switching paused. Turn off foreground-only detection to use launch and exit.'
                             continue
-                        games=running_games(pid=pid) if has_games else ()
+                        games=running_games(pid=pid,ignored=ignored) if has_games else ()
                         apps=running_applications(pid=pid) if has_apps else ()
                         with self.apply_lock:
-                            if focused==self.data['foreground_only']: self.tick(games,apps)
-                    except OSError:
-                        with self.lock: self.status='Game or application process detection unavailable'
+                            if revision==self.revision and focused==self.data['foreground_only']: self.tick(games,apps)
+                    except (OSError,ValueError,subprocess.SubprocessError):
+                        with self.lock:
+                            self.candidate=None;self.samples=0;self.decision=None
+                            self.status='Game or application process detection unavailable'
         self.thread=threading.Thread(target=loop,daemon=True,name='steam-game-profiles'); self.thread.start()
     def close(self):
         self.closed.set()

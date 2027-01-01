@@ -4,40 +4,38 @@
 
 System Harbour is a desktop fan controller for SteamOS. View temperatures and fan speeds, customise cooling profiles and manage lighting on compatible hardware.
 
-## 1.9.0-beta.44 for SteamOS
+## System Harbour 2.0.0-beta.1 for SteamOS
 
-Beta.44 adds a separately approved liquidctl environment for compatible SteamOS installations. Use **Settings → Diagnostics → Check installed dependencies** to review the driver, then **Open existing repair tools** if needed. The app update leaves optional dependencies alone.
+[Download the signed public beta](https://github.com/viperboothy/System-Harbour/releases/tag/v2.0.0-beta.1) · [Verify the files](RELEASE.md#verify-the-beta) · [Check device support](Application%20Files/COMPATIBILITY.md)
 
-**Before updating**, save recordings and back up profiles. Stop all tests, check factory cooling and close the GPU administrator session. If permanent GPU authorisation is installed, the changed helper requires a one-off **Settings → Authorisation → Repair / update** before GPU control. The updater leaves system permissions alone.
+**Start with the demo.** This is a software testing beta. Physical device support, sustained operation, monitoring accuracy and recovery on real hardware still require supervised testing. Keep factory cooling in use. A normal launch with existing settings can initialise devices and apply saved choices.
 
-- Set per-device brightness and behaviour in the lighting editor. Duplicate a profile before experimenting. Saving a profile and applying it to hardware are separate actions.
-- Review the startup profile, automatic switching and manual holds. A still image upload needs separate permission.
-- In **Settings → Hardware**, review a timed light or screen test. Confirm the physical result by eye. Cooling tests are separate and require supervision.
-- See the [setup and recovery guide](RELEASE.md) and [development checklist](DEVELOPMENT.md) for details, evidence and open checks.
+### What changed
 
-### Game and desktop brightness
+- The dashboard opens with CPU, GPU, coolant and pump readings, the active profile and three shortcuts. **Details** opens history and layout controls.
+- The sidebar gives each main feature one home. **Cooling** separates the overview, device controls and curve design. **Lighting** separates effects, device choices and synchronisation. **LCD Display** keeps the screen controls and layout designer together.
+- **Profiles** separates saved choices and automatic switching. Review the active rule or pause switching. **System health** collects diagnostics and local history.
+- New installations start with guided setup. Back up existing preferences and recordings before any change. Custom screen layouts and multi-source cooling rules are previews.
 
-If the Kraken stays dark when a game starts, open **Settings → Profiles**. Enable automatic profile switching and **Follow profile brightness**. Save a brightness for your desktop and each game profile. You can use 0% on the desktop. Leave **Follow saved screen mode** off to change only brightness. Both options start off for existing installations.
+### Try the interface first
 
-Use **Quick view** to check temperatures and review a saved profile. **System health** adds workload comparisons, a read-only cooling check and optional local trends.
+Follow the [signature check](RELEASE.md#verify-the-beta) before extracting the complete signed SteamOS ZIP in Desktop Mode. In the extracted folder run the following command with a separate test home.
 
-## Try the beta
+```sh
+demo_home="$(mktemp -d)" && HOME="$demo_home" python3 -B "Application Files/controller.py" --demo --no-auth --browser
+```
 
-1. Download the [System Harbour SteamOS ZIP](https://github.com/viperboothy/System-Harbour/releases/tag/v1.9.0-beta.44) and extract the entire archive in SteamOS Desktop Mode.
-2. Keep both desktop launchers beside the Application Files folder. Open **Install System Harbour**, then **Run System Harbour**. Review any prompts for dependencies or device permissions.
-3. Check that the displayed hardware and sensor readings match your PC before applying changes.
+The demo uses simulated devices. Review the [installation and recovery procedure](RELEASE.md#installing-and-recovering-a-reviewed-20-build) before considering a manual installation. Older 1.x updaters cannot authenticate the 2.0 package. Keep an independently verified working installer and a separate backup.
 
-## Updating System Harbour
+### Previous beta
 
-From beta.38, **Settings → Updates** checks published GitHub releases, including betas, when requested. Review the notes, download and verify the package, then stop tests and verify factory cooling before confirming **Install and restart**. The app retains your profiles and saves a rollback snapshot. For older versions or a release that changes the package layout, use the ZIP installer.
-
-Beta.39 adds optional startup checks, stable or beta channel selection and **Restore a previous version** for compatible snapshots. Back up profiles before rolling back. Retain a known-good ZIP for recovery.
+The [1.9.0-beta.44 release](https://github.com/viperboothy/System-Harbour/releases/tag/v1.9.0-beta.44) remains available. Check driver requirements in **Settings → Diagnostics**. The 2.0 package leaves optional drivers and system permissions alone.
 
 ## Packaging releases
 
-Publish a GitHub release or prerelease from a tag that includes the packaging workflow. GitHub Actions builds the SteamOS ZIP from that tag and attaches it to the release. To check the package without publishing, run **Package SteamOS release** from the Actions tab.
+The 2.x workflow verifies the signed ZIP against the release commit. It cannot sign or upload a package. The [publisher key](RELEASE.md#publisher-verification-and-owner-handoff) for this beta applies only to 2.0.0-beta.1. The legacy ZIP job applies only to 1.x tags.
 
-Git archives exclude the regression tests. Clone the repository to run them from `Application Files` with `python3 -m unittest -q`.
+Run `python3 -B qa/package_check.py` in a checkout for an offline layout check. The SteamOS release ZIP excludes development files and tests. The source tree includes tests and QA tools.
 
 ## Cooling precautions
 
@@ -52,4 +50,4 @@ This is experimental software. Keep factory cooling active until you have verifi
 - [Privacy](Application%20Files/PRIVACY.md)
 - [Third-party components](Application%20Files/THIRD_PARTY.md)
 
-Remove personal details from logs before posting a public issue.
+Use the [private reporting checklist](Application%20Files/BUG_REPORT.md). Keep raw logs, profile exports, device identifiers and screenshots containing personal information private.

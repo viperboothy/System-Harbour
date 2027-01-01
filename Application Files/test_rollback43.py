@@ -90,7 +90,8 @@ class RollbackCompatibility(unittest.TestCase):
         with patch.object(update_package,'_check_version',previous):
             version=maintenance._snapshot_version(Path(__file__).parent)
         self.assertEqual(called,[version])
-        self.assertTrue(version.startswith('1.9.0'))
+        from cooler_adapters import VERSION
+        self.assertEqual(version, VERSION)
 
     def test_pre39_cannot_ignore_screen_exclusions_or_lose_opt_ins(self):
         for key in ('displayEnabled','brightnessEnabled','auto_brightness','auto_display'):

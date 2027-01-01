@@ -44,7 +44,10 @@ class SupervisedStaticTests(unittest.TestCase):
         self.reset.return_value={'ok':False,'message':'Failed'}; self.assertFalse(self.watch.stop('Stopped')['ok'])
     def test_supervised_only(self):
         with self.assertRaisesRegex(ValueError,'supervised'):gpu.apply_firmware(self.pci,'static_hold',40)
-        with self.assertRaisesRegex(ValueError,'administrator'):gpu.request_fan_control({'confirmed':True,'operation':'static_hold','pci':self.pci,'points':40})
+        with patch.object(gpu,'systemwide_state',return_value='unknown'):
+            with self.assertRaisesRegex(ValueError,'Stop background'):gpu.request_fan_control({'confirmed':True,'operation':'static_hold','pci':self.pci,'points':40})
+        with patch.object(gpu,'systemwide_state',return_value='inactive'):
+            with self.assertRaisesRegex(ValueError,'administrator'):gpu.request_fan_control({'confirmed':True,'operation':'static_hold','pci':self.pci,'points':40})
     def test_status_does_not_prompt_when_no_session(self):
         with patch('gpu_cooling._SESSION',None),patch('gpu_cooling.session_request') as call:
             self.assertFalse(gpu.request_fan_control({'confirmed':True,'operation':'static_status'})['holding']); call.assert_not_called()

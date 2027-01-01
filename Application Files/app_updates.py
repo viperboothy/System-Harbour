@@ -1,4 +1,5 @@
 """Explicit per-user updates and snapshot recovery. Never run a downloaded installer."""
+import hashlib
 import http.client
 import json
 import os
@@ -48,7 +49,7 @@ def preferences(controller, save=None):
         return save
     try:
         if not config.is_symlink() and maintenance.regular(path) and path.stat().st_size <= 1024:
-            saved = json.loads(path.read_text())
+            saved = json.loads(path.read_text(), object_pairs_hook=maintenance._unique_fields)
             if _valid_preferences(saved):
                 return saved
     except (ValueError, OSError, RecursionError):
@@ -97,8 +98,12 @@ def require_idle(server):
     """Reading service state must not extend a watchdog lease or request authorisation."""
     import gpu_cooling as gpu
     c = server.controller
+    if hasattr(server,'driver_preparation') and server.driver_preparation.state()['active']:
+        raise ValueError('Wait for driver preparation to finish or cancel it first.')
     if not c.startup_done or not c.external_startup_done or c.pending_actions:
         raise ValueError('Wait for startup and hardware commands to finish.')
+    if getattr(getattr(c,'fan_tests',None),'active',False):
+        raise ValueError('Wait for the fan test and its recovery to finish.')
     if getattr(c,'_lcd_test',None):
         raise ValueError('Finish the Kraken screen test before restarting.')
     if getattr(getattr(c,'lights',None),'identify_job',None):
@@ -119,7 +124,13 @@ def require_idle(server):
         gpu.CURVE_LOCK.release()
 
 
+def _require_current_maintenance():
+    if not callable(getattr(maintenance,'_sync_directory',None)):
+        raise ValueError('This version requires the matching maintenance tool. Repair with the complete verified installer.')
+
+
 def installed_paths():
+    _require_current_maintenance()
     dest, config, _, _ = maintenance.paths()
     if dest.is_symlink() or config.is_symlink() or dest.resolve() != Path(__file__).resolve().parent:
         raise ValueError('Open the installed System Harbour application to install updates.')
@@ -128,37 +139,63 @@ def installed_paths():
     return dest, config
 
 
-def replace_files(dest, config, staged, *, probe_version=None):
+def replace_files(dest, config, staged, *, expected=None, probe_version=None):
     """Called after shutdown with the single-instance lock held. Keep rollback copies off the write path."""
+    _require_current_maintenance()
     names = maintenance.FILES + maintenance.EXTRAS
     pending = dest / maintenance.INTERRUPTED
     if pending.is_symlink() or pending.exists():
         raise ValueError('An interrupted update needs recovery before another update.')
+    if staged.is_symlink() or not staged.is_dir():
+        raise ValueError('Invalid staging directory.')
+    # Existing direct callers can still supply just a local staging folder.
+    # Both update paths pass the hashes from the original approved contents.
+    if expected is None:
+        expected = {name: maintenance.digest(staged / name) for name in names}
+    if set(expected) != set(names) or any(maintenance.digest(staged / n) != expected[n] for n in names):
+        raise ValueError('Staged application files differ from the reviewed version.')
     snapshot = maintenance.snapshot(dest, config)
     if not snapshot:
         raise ValueError('Could not save the previous installation.')
+    original = maintenance.read_manifest(snapshot)
     with tempfile.TemporaryDirectory(dir=dest, prefix='.previous-') as tmp:
         previous = Path(tmp)
         for name in names:
             old, new = dest / name, staged / name
-            if not maintenance.regular(old) or not maintenance.regular(new):
+            if (not maintenance.regular(old) or not maintenance.regular(new)
+                    or maintenance.digest(old) != original.get(name)):
                 raise ValueError('Application files changed during the update.')
             os.link(old, previous / name)
             # Invalidate timestamp-based Python caches for a same-second replacement.
             if name.endswith('.py') and int(old.stat().st_mtime) == int(new.stat().st_mtime):
                 os.utime(new, (new.stat().st_atime, new.stat().st_mtime + 1))
+            with new.open('rb') as stream:
+                os.fsync(stream.fileno())
         # Leave a durable pointer if the process is killed between replacements.
         # Replace the startup guard last, including when rolling back to an older build.
         names = tuple(n for n in names if n != 'controller.py') + ('controller.py',)
-        atomic_text(pending, snapshot.name + '\n')
+        try:
+            maintenance._mark_rollback(dest, snapshot)
+        except OSError:
+            return 'repair' if pending.exists() or pending.is_symlink() else 'unchanged'
         changed = []
+        result = 'installed'
         try:
             for name in names:
-                os.replace(staged / name, dest / name)
+                # An older final entry point can lack the startup guard.
+                if name == 'controller.py':
+                    maintenance._sync_directory(dest)
                 changed.append(name)
+                os.replace(staged / name, dest / name)
+                if maintenance.digest(dest / name) != expected[name]:
+                    raise ValueError('Application copy verification failed.')
+            maintenance._sync_directory(dest)
+            if any(maintenance.digest(dest / name) != expected[name] for name in names):
+                raise ValueError('Installed application changed during replacement.')
             if probe_version and not probe_startup(dest, probe_version):
                 raise ValueError('Application startup check failed.')
-            pending.unlink()
+            if probe_version and any(maintenance.digest(dest / name) != expected[name] for name in names):
+                raise ValueError('Installed application changed during startup check.')
         # Any failed switch or startup check must restore every already-replaced file.
         except Exception:
             restored = True
@@ -167,13 +204,19 @@ def replace_files(dest, config, staged, *, probe_version=None):
                     os.replace(previous / name, dest / name)
                 except OSError:
                     restored = False
-            if restored:
-                try:
-                    pending.unlink(missing_ok=True)
-                except OSError:
+            try:
+                maintenance._sync_directory(dest)
+                if not restored or any(maintenance.digest(dest / name) != original[name] for name in names):
                     return 'repair'
-            return 'unchanged' if restored else 'repair'
-    return 'installed'
+            except (OSError, ValueError):
+                return 'repair'
+            result = 'unchanged'
+        try:
+            pending.unlink()
+            maintenance._sync_directory(dest)
+        except OSError:
+            return 'repair'
+    return result
 
 
 class Updates:
@@ -254,7 +297,9 @@ class Updates:
             with tempfile.TemporaryDirectory(dir=dest, prefix='.check-') as tmp:
                 unpack_verified(payload, offer['version'], offer['sha256'], Path(tmp))
             self.payload = payload
-            return {'message': 'Package and SHA-256 verified. Ready to install.', 'ready': True}
+            checks = ('Publisher signature, package and SHA-256' if github_releases.requires_publisher(offer['version'])
+                      else 'Package and SHA-256')
+            return {'message': checks + ' verified. Ready to install.', 'ready': True}
         if data['confirmed'] is not True or self.payload is None:
             raise ValueError('Download, verify and approve the update first.')
         return self.request_restart(server)
@@ -329,11 +374,13 @@ class Updates:
                     maintenance.require_revoked_gpu()
                     name, selected = self.rollback_target
                     version = selected[0]
-                    for filename, data in _rollback_files(config, name, selected).items():
+                    files = _rollback_files(config, name, selected)
+                    expected = {filename: hashlib.sha256(data).hexdigest() for filename, data in files.items()}
+                    for filename, data in files.items():
                         (staged / filename).write_bytes(data)
                 else:
                     version = self.offer['version']
-                    unpack_verified(self.payload, version, self.offer['sha256'], staged)
-                return replace_files(dest, config, staged, probe_version=version if verify_launch else None)
+                    expected = unpack_verified(self.payload, version, self.offer['sha256'], staged)
+                return replace_files(dest, config, staged, expected=expected, probe_version=version if verify_launch else None)
         except SNAPSHOT_ERRORS:
             return 'unchanged'

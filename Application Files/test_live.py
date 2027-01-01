@@ -50,7 +50,8 @@ class LiveTests(unittest.TestCase):
         url=f'http://127.0.0.1:{srv.server_port}/api/live'
         try:
             with self.assertRaises(HTTPError) as cm: urlopen(url)
-            self.assertEqual(cm.exception.code,404)
+            with cm.exception as response:
+                self.assertEqual(response.code, 404)
             with urlopen(Request(url,headers={'X-Controller-Token':'secret'})) as response:
                 r=json.load(response)
             self.assertEqual(r['readings']['nzxt-kraken']['values']['pump'],2100)

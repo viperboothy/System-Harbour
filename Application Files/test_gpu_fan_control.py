@@ -52,7 +52,8 @@ class FanControlTests(unittest.TestCase):
         self.assertRaises(ValueError,request_fan_control,{},True);self.assertRaises(ValueError,request_fan_control,{})
         self.assertRaises(ValueError,request_fan_control,{'confirmed':True,'pci':'../../etc','operation':'reset'})
     @patch('gpu_cooling.permanent_state',return_value='not_installed')
-    def test_authorization_cancelled(self, _state):
+    @patch('gpu_cooling.systemwide_state',return_value='inactive')
+    def test_authorization_cancelled(self, _service, _state):
         with patch('gpu_cooling.curve_path',return_value=self.curve),patch('gpu_cooling.os.access',return_value=False),patch('gpu_cooling.shutil.which',return_value='/usr/bin/pkexec'),patch('gpu_cooling.subprocess.run',return_value=Mock(returncode=126,stdout='',stderr='Denied')) as run:
             self.assertRaisesRegex(ValueError,'Denied',request_fan_control,{'confirmed':True,'pci':self.pci,'operation':'apply','points':POINTS})
             self.assertEqual(run.call_args.args[0][:4],['/usr/bin/pkexec','/usr/bin/python3','-I','-c'])

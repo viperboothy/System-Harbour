@@ -11,7 +11,7 @@ import socket
 import time
 from controller import ROOT
 from managed_rgb import ManagedRGB, PlatformError
-from rgb_install import download_image, ensure_bridge
+from rgb_install import download_image, ensure_bridge, environment_ready
 import hardware_inventory as inventory
 import ram_access
 
@@ -71,7 +71,7 @@ class ExternalRGB:
         backend=self.manager.state() if not self.demo else {'binary':'Demo','managed':False,'configured':True}
         from hardware_capabilities import lighting_feature
         health=self.connection_health()
-        return {'capability':lighting_feature(self.devices,self.setup_status,health,self.rgb_scan_complete),'devices':self.devices,'pending_lighting':self.pending_lighting(backend),'message':self.message,'installed':self.demo or (self.venv/'bin/python').is_file(),'inventory':self.inventory,'setup_status':self.setup_status,'automatic_plan':self.automatic_plan() if not self.demo else [],'backend':backend,'backend_version':self.backend_version,'connection_status':health}
+        return {'capability':lighting_feature(self.devices,self.setup_status,health,self.rgb_scan_complete),'devices':self.devices,'pending_lighting':self.pending_lighting(backend),'message':self.message,'installed':self.demo or self.bridge_ready(),'inventory':self.inventory,'setup_status':self.setup_status,'automatic_plan':self.automatic_plan() if not self.demo else [],'backend':backend,'backend_version':self.backend_version,'connection_status':health}
     def connection_health(self):
         if self.stopped_by_user: return self.connection_status
         if self.demo: return 'Demo'
@@ -83,9 +83,13 @@ class ExternalRGB:
     def disconnected(message):
         return bool(re.search(r'OpenRGBDisconnected|connection (?:refused|reset|aborted|closed)|broken pipe|Errno (?:111|104|32)',str(message),re.I))
 
+    def bridge_ready(self):
+        return environment_ready(self.venv) and (self.venv/'bin/python').is_file()
+
     def sdk_request(self,python,req):
-        p=subprocess.run([str(python),str(ROOT/'rgb_sdk.py')],input=json.dumps(req),capture_output=True,text=True,timeout=15)
-        if p.returncode!=0: raise ValueError(p.stderr[-500:] or 'SDK helper failed')
+        if not environment_ready(self.venv):raise ValueError('Finish SDK bridge setup before connecting.')
+        p=subprocess.run([str(python),'-IB',str(ROOT/'rgb_sdk.py')],input=json.dumps(req),capture_output=True,text=True,timeout=15)
+        if p.returncode!=0: raise ValueError('SDK helper failed. Check the bridge installation.')
         return json.loads(p.stdout.strip().splitlines()[-1])
 
     def recover_sdk(self,python,req):
@@ -342,7 +346,7 @@ class ExternalRGB:
         if self.demo: return self.action('external_scan',{})
         m=self.manager
         try:
-            if not (self.venv/'bin/python').is_file() or not m.binary():
+            if not self.bridge_ready() or not m.binary():
                 return self.report(False,'Automatic RGB startup skipped: install/repair RGB control once.')
             if not m.running() and (m.listening() or m.other_running() or (m.gui and m.gui.poll() is None)):
                 return self.report(False,'Automatic RGB startup skipped: another OpenRGB process is open. Close it or manually scan an approved existing server.')
@@ -388,7 +392,7 @@ class ExternalRGB:
         m=self.manager
         lines=['Platform: '+platform.machine()+' / '+platform.release(),
                'OpenRGB executable: '+str(m.binary()), 'SDK bridge Python: '+str(self.venv/'bin/python'),
-               'SDK bridge present: '+str((self.venv/'bin/python').is_file()),
+               'SDK bridge present: '+str(self.bridge_ready()),
                'Managed server running: '+str(m.running()), 'TCP 127.0.0.1:6742 listening: '+str(m.listening()),
                'Qt headless platform: '+str(m.headless_platform),
                'Display environment: DISPLAY='+str(bool(os.environ.get('DISPLAY')))+' WAYLAND_DISPLAY='+str(bool(os.environ.get('WAYLAND_DISPLAY')))]
@@ -509,7 +513,7 @@ class ExternalRGB:
                     self.devices=[]
                     self.manager.stop_all()
                 if action=='external_configure': return self.report(True,self.manager.configure())
-                if not (self.venv/'bin/python').is_file(): return self.report(False,'SDK bridge missing. Install / repair RGB backend first.')
+                if not self.bridge_ready(): return self.report(False,'SDK bridge missing. Install / repair RGB backend first.')
                 self.devices=[]
                 message=self.manager.start(settings.get('approved'))
                 result=self.action('external_scan',{})
@@ -519,10 +523,10 @@ class ExternalRGB:
         if action=='external_check':
             if self.demo: return self.report(True,'Demo: SDK connection simulated.')
             python=self.venv/'bin/python'
-            if not python.is_file(): return self.report(False,'SDK bridge missing. Select Install / repair SDK bridge.')
+            if not self.bridge_ready(): return self.report(False,'SDK bridge missing. Select Install / repair SDK bridge.')
             try:
-                probe=subprocess.run([str(python),'-c','from openrgb import OpenRGBClient; from openrgb.utils import RGBColor'],capture_output=True,text=True,timeout=5)
-                if probe.returncode: return self.report(False,'SDK bridge import failed. Select Install / repair SDK bridge. '+probe.stderr[-300:])
+                probe=subprocess.run([str(python),'-IB','-c','from openrgb import OpenRGBClient; from openrgb.utils import RGBColor'],capture_output=True,text=True,timeout=5)
+                if probe.returncode: return self.report(False,'SDK bridge import failed. Select Install / repair SDK bridge.')
                 with socket.create_connection(('127.0.0.1',6742),timeout=2): pass
                 return self.report(True,'SDK bridge imports successfully; TCP port 127.0.0.1:6742 accepts connections. Select Scan other RGB devices to verify the actual SDK protocol and hardware.')
             except ConnectionRefusedError:
@@ -541,6 +545,12 @@ class ExternalRGB:
             if self.stopped_by_user: return self.report(False,'Lighting paused after a manual stop. Start or scan OpenRGB to reconnect.')
             row=next((d for d in self.devices if d['key']==settings.get('key') and d['usable']),None)
             if not row or not any(m['name']==settings.get('mode') for m in row['modes']): return self.report(False,'Select a detected device and mode first.')
+            if 'led_colors' in settings:
+                from rgb_sdk import validate_led_colours
+                try:
+                    validate_led_colours(row,settings['mode'],settings['led_colors'])
+                except ValueError as e:
+                    return self.report(False,str(e))
             if 'brightness' in settings and (type(settings['brightness']) is not int or not 1<=settings['brightness']<=100 or
                     not any(m['name']==settings['mode'] and m.get('brightness') for m in row['modes'])):
                 return self.report(False,'Native brightness unavailable. Check the selected mode.')
@@ -553,12 +563,14 @@ class ExternalRGB:
                 self.connection_status='Demo'
                 self.devices=[{'key':n,'name':name,'type':typ,'location':'Simulated','nzxt':False,'usable':True,'reason':'Demo','modes':[{'name':'Static','color':True},{'name':'Off','color':False}]} for n,name,typ in [('ram1','Demo RGB RAM 1','DRAM'),('ram2','Demo RGB RAM 2','DRAM'),('gpu','Demo GPU','GPU')]]
                 for d in self.devices[:2]: d['modes'] += [{'name':'Rainbow','color':False},{'name':'Breathing','color':True}]
+                self.devices[0]['led_count']=8
+                self.devices[0]['modes'].append({'name':'Direct','color':True,'per_led':True})
                 self.devices[-1]['modes'] += [{'name':n,'color':False} for n in ('Rainbow Wave','Runway','Spectrum Cycle')]
             return self.report(True,'Demo: '+('three devices found.' if action=='external_scan' else 'lighting simulated.'))
         python=self.venv/'bin/python'
-        if not python.is_file(): return self.report(False,'SDK bridge missing. Select Install SDK bridge.')
+        if not self.bridge_ready(): return self.report(False,'SDK bridge missing. Select Install SDK bridge.')
         try:
-            req={'action':'scan'} if action=='external_scan' else {'action':'apply',**{k:settings[k] for k in ('key','mode','color','brightness') if k in settings}}
+            req={'action':'scan'} if action=='external_scan' else {'action':'apply',**{k:settings[k] for k in ('key','mode','color','brightness','led_colors') if k in settings}}
             recovery=''
             try: result=self.sdk_request(python,req)
             except (OSError,ValueError) as e:

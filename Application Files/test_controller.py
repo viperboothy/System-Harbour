@@ -37,15 +37,20 @@ class Tests(unittest.TestCase):
         try:
             with urlopen(url) as r: self.assertIn(b'System Harbour',r.read())
             with self.assertRaises(HTTPError) as cm: urlopen(url+'/api/state')
-            self.assertEqual(cm.exception.code,404)
+            with cm.exception as response:
+                self.assertEqual(response.code, 404)
             headers={'X-Controller-Token':'secret','Origin':url,'Content-Type':'application/json'}
             def post(action,settings=None,h=headers):
-                return json.load(urlopen(Request(url+'/api/action',data=json.dumps(dict(action=action,settings=settings)).encode(),headers=h)))
+                data = json.dumps(dict(action=action, settings=settings)).encode()
+                with urlopen(Request(url + '/api/action', data=data, headers=h)) as response:
+                    return json.load(response)
             self.assertTrue(post('status')['ok']); self.assertTrue(post('apply',self.setting('led3'))['ok'])
             with self.assertRaises(HTTPError) as cm: post('apply',self.setting('sync'),dict(headers,Origin='https://example.com'))
-            self.assertEqual(cm.exception.code,403)
+            with cm.exception as response:
+                self.assertEqual(response.code, 403)
             with self.assertRaises(HTTPError) as cm: post('apply',self.setting('invalid'))
-            self.assertEqual(cm.exception.code,400)
+            with cm.exception as response:
+                self.assertEqual(response.code, 400)
             self.assertTrue(post('quit')['ok'])
         finally:
             srv.shutdown(); th.join(); srv.server_close()

@@ -67,6 +67,12 @@ class CoolerCompatibilityTests(unittest.TestCase):
     def test_version_api_authenticated(self):
         server=Server(('127.0.0.1',0),Handler);server.token='test';thread=threading.Thread(target=server.serve_forever);thread.start();url=f'http://127.0.0.1:{server.server_port}/api/version-changes'
         try:
-            with self.assertRaises(HTTPError):urlopen(url)
-            data=json.load(urlopen(Request(url,headers={'X-Controller-Token':'test'})));self.assertEqual(data['version'],VERSION);self.assertIn('## v1.8.82.13',data['history'])
+            with self.assertRaises(HTTPError) as cm:
+                urlopen(url)
+            with cm.exception as response:
+                self.assertEqual(response.code, 404)
+            with urlopen(Request(url, headers={'X-Controller-Token': 'test'})) as response:
+                data = json.load(response)
+            self.assertEqual(data['version'], VERSION)
+            self.assertIn('## v1.8.82.13', data['history'])
         finally:server.shutdown();thread.join();server.server_close()

@@ -6,6 +6,7 @@ import binascii
 import tempfile
 import hmac
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -118,7 +119,7 @@ def cpu_temperature(hwmon=Path('/sys/class/hwmon'), thermal=Path('/sys/class/the
         except (OSError, UnicodeError): return ''
     def temp(path):
         try: value = int(text(path)) / 1000
-        except ValueError: return None
+        except (ValueError,OverflowError): return None
         return value if 0 < value <= 125 else None
     candidates = []
     for dev in sorted(Path(hwmon).glob('hwmon*')):
@@ -367,9 +368,12 @@ class Controller:
             record(False,'No compatible selected device.'); return
         if not (self.kraken_initialized if radiator else self.hub_fan_initialized):
             record(False,'Initialize selected device first.'); return
+        from cooling_tools import fan_pause, safety_clock
         def status():
+            started=safety_clock()
             r=self.run(['status'],device); results.append(r)
             if not r['ok']: raise ValueError('Status read failed.')
+            if not 0<=safety_clock()-started<12: raise ValueError('Fan monitoring interrupted.')
             return r['output']
         def case_rpm(raw):
             return {int(n):int(v) for n,v in re.findall(r'(?im)^[\s├└─│]*Fan\s*(\d+)\s+speed\s*:?\s*(\d+)\s*rpm\b',raw)}
@@ -377,7 +381,7 @@ class Controller:
             raw=status()
             if radiator:
                 t=parse_telemetry(raw)
-                if not (0<t.get('liquid',999)<35 and t.get('pump',0)>0): raise ValueError('Coolant must be below 35°C with a running pump.')
+                if not (0<t.get('liquid',999)<35 and t.get('pump',0)>0 and t.get('fan',0)>0): raise ValueError('Coolant must be below 35°C with a running pump and radiator fans.')
             else:
                 readings=case_rpm(raw)
                 channels=sorted(n for n,v in readings.items() if n in (1,2,3) and v>0) if channel=='sync' else [int(channel[-1])]
@@ -387,7 +391,6 @@ class Controller:
             record(False,str(e)); return
         # Radiator test retains a device-side temperature ramp even if the app dies.
         # Case test never requests below 40%, and only touches populated outputs.
-        from cooling_tools import fan_pause, safety_clock
         cancel=getattr(getattr(self,'fan_tests',None),'cancel',None)
         touched=[]
         try:
@@ -401,7 +404,7 @@ class Controller:
             else:
                 for n in channels:
                     if cancel is not None and cancel.is_set(): raise ValueError('Test cancelled.')
-                    if safety_clock()-last>=12: raise ValueError('Fan monitoring interrupted.')
+                    if not 0<=safety_clock()-last<12: raise ValueError('Fan monitoring interrupted.')
                     ch='fan'+str(n); touched.append(ch)
                     r=self.run(['set',ch,'speed',str(duty)],device);results.append(r)
                     if not r['ok']: raise ValueError('Test duty rejected.')
@@ -409,7 +412,7 @@ class Controller:
                 fan_pause(3,cancel,time.sleep)
                 raw=status()
                 now=safety_clock()
-                if now-last>=12: raise ValueError('Fan monitoring interrupted.')
+                if not 0<=now-last<12: raise ValueError('Fan monitoring interrupted.')
                 last=now
                 if radiator:
                     t=parse_telemetry(raw)
@@ -429,12 +432,13 @@ class Controller:
                 if not r['ok']: record(False,'Full-speed recovery failed; verify cooling immediately.')
                 if radiator: self.cooling={'mode':'full','points':[(0,100),(59,100)]} if r['ok'] else None
             if touched:
+                started=safety_clock()
                 try: r=self.run(['status'],device)
                 except (ValueError,OSError) as e:
                     r={'ok':False,'command':'Recovery status','output':str(e)}
                 results.append(r)
                 if radiator: self.telemetry=parse_telemetry(r['output']) if r['ok'] else {}
-                good=r['ok'] and (self.telemetry.get('fan',0)>0 and self.telemetry.get('pump',0)>0 if radiator else all(case_rpm(r['output']).get(int(ch[-1]),0)>0 for ch in touched))
+                good=r['ok'] and 0<=safety_clock()-started<12 and (self.telemetry.get('fan',0)>0 and self.telemetry.get('pump',0)>0 if radiator else all(case_rpm(r['output']).get(int(ch[-1]),0)>0 for ch in touched))
                 record(bool(good),'Full-speed recovery requested; '+('nonzero RPM reported. Verify physical cooling.' if good else 'recovery RPM not verified. Check fans immediately.'))
 
     def save(self):
@@ -518,6 +522,9 @@ class LiveMonitor:
 
     def snapshot(self):
         with self.guard:
+            if ('sensor_generation' in self.result and
+                    self.result['sensor_generation']!=self.controller.sensor_generation):
+                return {'busy':True,'stale':True}
             if self.sampled_at is None or not 0<=monitoring_clock()-self.sampled_at<=max(8,3*self.interval):
                 return {'busy':True,'stale':True}
             return self.result
@@ -531,21 +538,98 @@ class LiveMonitor:
                 # A slow USB read can span suspend. Age starts before the first read.
                 sampled_at=monitoring_clock()
                 try: result=self.controller.live_readings()
-                except (OSError,ValueError,RuntimeError): result={'busy':True}
+                except (OSError,ValueError,RuntimeError,TypeError,KeyError,AttributeError,ArithmeticError,subprocess.SubprocessError):
+                    result={'busy':True,'stale':True}
                 with self.guard:
-                    if self.enabled and generation==self.generation:
+                    if not self.closed.is_set() and self.enabled and generation==self.generation:
                         self.result=result
                         self.sampled_at=sampled_at
             self.wake.wait(max(.05,self.interval-(time.monotonic()-start)))
             self.wake.clear()
 
     def close(self):
-        self.closed.set(); self.wake.set(); self.thread.join(timeout=7)
+        self.closed.set()
+        self.configure(False)
+        self.thread.join(timeout=7)
+
+
+def host_readings(server):
+    """Optional host integrations fail independently. No control inputs."""
+    from hardware_capabilities import gpu_features, device_catalogue
+    from system_monitor import HOST
+    from reliability import BACKEND_USAGE
+    c=server.controller
+    demo=c.demo
+    missing=[]
+    def optional(label,read,default):
+        try:
+            return read()
+        except (OSError,ValueError,RuntimeError,ImportError,KeyError,TypeError,AttributeError,ArithmeticError,subprocess.SubprocessError):
+            missing.append(label)
+            return default
+
+    def cards():
+        from gpu_cooling import gpus
+        from cooling_tools import recovery_status
+        rows=gpus()
+        if not isinstance(rows,list):raise ValueError('GPU inventory unavailable.')
+        for row in rows:
+            if row.get('driver')=='amdgpu':
+                row['recovery']=recovery_status(c.config,row['pci'])
+        return rows,device_catalogue([],{},rows),gpu_features(rows)
+
+    def conflicts():
+        from gpu_cooling import detected_conflicts
+        names=detected_conflicts()
+        if not isinstance(names,list) or not all(isinstance(name,str) for name in names):
+            raise ValueError('Cooling conflicts not checked.')
+        return names
+
+    def driver_info():
+        from driver_setup import driver_status
+        status=driver_status()
+        if not isinstance(status,dict) or type(status.get('managed')) is not bool:
+            raise ValueError('Driver status not available.')
+        return status
+
+    unknown={'state':'unknown','managed':False,'overdrive':None,
+             'message':'Demo. Driver settings were not checked.' if demo else 'Driver status unavailable.'}
+    if demo:
+        rows=[dict(name='Demo GPU',pci='demo',vendor='Demo',device='sample',backend='Simulation',
+                   temperatures={'edge':48,'junction':57},rpm=1140,utilization=24,power=65,
+                   vram_used=3*1024**3,vram_total=16*1024**3,fan_diagnostics={},fan_control=None)]
+        cpu={'temperature':46,'driver':'Demo','label':'Simulated CPU','timestamp':time.time()}
+        driver=unknown
+        catalogue=device_catalogue([],{},rows)
+        features=gpu_features(rows)
+    else:
+        rows,catalogue,features=optional('GPU',cards,([],[],dict(gpu_monitoring='unknown',gpu_cooling='unknown')))
+        cpu=optional('CPU',cpu_temperature,None)
+        driver=optional('driver',driver_info,unknown)
+    return dict(gpus=rows,gpu_devices=catalogue,capabilities=features,
+                host=optional('host',lambda:HOST.sample(demo),{}),backend_usage=BACKEND_USAGE.sample(),
+                monitor_samples=getattr(getattr(server,'monitor',None),'sample_count',None),
+                cooling_conflicts=[] if demo else optional('conflicts',conflicts,None),
+                driver_configured=driver['managed'],driver_status=driver,cpu=cpu,unavailable=missing)
 
 
 class Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = False
+
+
+def _request_fields(items):
+    # Never make an ambiguous choice between two actions, targets or consents.
+    fields=dict(items)
+    if len(fields)!=len(items):
+        raise ValueError('Duplicate request field.')
+    return fields
+
+
+def _request_number(text):
+    number=float(text)
+    if not math.isfinite(number):raise ValueError('Non-finite JSON value.')
+    return number
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -566,6 +650,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == '/':
             self.send_data(200, (ROOT/'interface.html').read_bytes(), 'text/html; charset=utf-8')
         elif self.path == '/api/state' and self.authenticated(): self.reply(200, self.server.controller.state())
+        elif self.path == '/api/workspace' and self.authenticated() and hasattr(self.server,'workspace'):
+            self.reply(200,self.server.workspace.state())
         elif self.path == '/api/version-changes' and self.authenticated():
             from cooler_adapters import VERSION
             self.reply(200, {'version':VERSION,'history':(ROOT/'README.md').read_text(encoding='utf-8')})
@@ -582,26 +668,37 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == '/api/profiles' and self.authenticated() and hasattr(self.server,'profiles'):
             from game_profiles import steam_library, running_applications
             self.reply(200, {'state':self.server.profiles.state(),'library':steam_library() if not self.server.controller.demo else {'1091500':'Cyberpunk 2077','1245620':'ELDEN RING'},'applications':running_applications() if not self.server.controller.demo else {'exe:/usr/bin/example-game':'Example non-Steam game'}})
-        elif self.path == '/api/gpu' and self.authenticated():
-            from gpu_cooling import gpus, detected_conflicts
-            from driver_setup import driver_status
-            from hardware_capabilities import gpu_features
-            from system_monitor import HOST
-            from reliability import BACKEND_USAGE
-            demo=self.server.controller.demo
-            rows=[] if demo else gpus()
-            from cooling_tools import recovery_status
-            for row in rows:
-                if row.get('driver') == 'amdgpu':
-                    row['recovery'] = recovery_status(self.server.controller.config, row['pci'])
-            driver=({'state':'unknown','managed':False,'overdrive':None,'message':'Demo. Driver settings were not checked.'}
-                    if demo else driver_status())
-            self.reply(200, {'gpus':rows, 'capabilities':gpu_features(rows), 'host':HOST.sample(demo), 'backend_usage':BACKEND_USAGE.sample(), 'monitor_samples':getattr(getattr(self.server,'monitor',None),'sample_count',None), 'cooling_conflicts': [] if demo else detected_conflicts(), 'driver_configured':driver['managed'], 'driver_status':driver, 'cpu': None if demo else cpu_temperature()})
+        elif self.path in ('/api/gpu','/api/telemetry') and self.authenticated():
+            reader=getattr(self.server,'host_reader',None)
+            overview=self.path=='/api/telemetry'
+            data=reader.snapshot(fresh=not overview) if reader else host_readings(self.server)
+            if data is None and overview:
+                data={'stale':True,'unavailable':['host']}
+            if data is None:
+                self.reply(503,{'error':'Sensor sample unavailable or expired. Waiting for fresh readings.'})
+                return
+            if overview:
+                c=self.server.controller
+                versions=self.headers.get_all('X-Harbour-Library') or []
+                if len(versions)==1 and re.fullmatch(r'[0-9]{1,16}\.[0-9]{1,16}',versions[0]):
+                    data['profiles']=self.server.profiles.state(known_library=versions[0])
+                else:
+                    data['profiles']=self.server.profiles.state()
+                data['connected_sensors']=self.server.profiles.connections() if hasattr(self.server.profiles,'connections') else {}
+                try:
+                    data['connection_status']=c.external.connection_health()
+                except (OSError,ValueError,RuntimeError,AttributeError):
+                    data['connection_status']='Unavailable'
+                data['monitor_samples']=self.server.monitor.sample_count
+                data['demo']=c.demo
+            self.reply(200,data)
         elif self.path in ('/api/cooling-tools','/api/cooling-tools/status') and self.authenticated():
             c=self.server.controller
             result={'radiator':c.radiator_boost.state()}
             if self.path == '/api/cooling-tools':
-                from cooling_tools import motherboard_channels
+                from cooling_tools import motherboard_channels, motherboard_temperatures
+                result['board_checked']=time.time()
+                result['board_temperatures']=[] if c.demo else motherboard_temperatures()
                 result['motherboard']=[] if c.demo else motherboard_channels()
             self.reply(200,result)
         elif self.path == '/api/live' and self.authenticated():
@@ -625,7 +722,8 @@ class Handler(BaseHTTPRequestHandler):
             if len(lengths)!=1 or not re.fullmatch(r'[0-9]{1,8}',lengths[0]) or self.headers.get('Transfer-Encoding') is not None: raise ValueError('Invalid request framing.')
             size = int(lengths[0])
             if not 0 < size <= 7*1024*1024: raise ValueError('Invalid request size.')
-            if self.headers.get('Content-Type','').split(';')[0] != 'application/json': raise ValueError('Expected JSON.')
+            types=self.headers.get_all('Content-Type') or []
+            if len(types)!=1 or types[0].split(';')[0] != 'application/json': raise ValueError('Expected JSON.')
             previous_timeout=self.connection.gettimeout()
             try:
                 self.connection.settimeout(15)
@@ -633,7 +731,7 @@ class Handler(BaseHTTPRequestHandler):
             finally:
                 self.connection.settimeout(previous_timeout)
             if len(raw)!=size: raise ValueError('Incomplete request.')
-            data = json.loads(raw,parse_constant=lambda value: (_ for _ in ()).throw(ValueError('Non-finite JSON value.')))
+            data = json.loads(raw,parse_constant=_request_number,parse_float=_request_number,object_pairs_hook=_request_fields)
             if not isinstance(data, dict): raise ValueError('Invalid request.')
             if self.path == '/api/updates':
                 if not hasattr(self.server,'updates'): raise ValueError('Application updates are unavailable.')
@@ -645,14 +743,25 @@ class Handler(BaseHTTPRequestHandler):
                         threading.Thread(target=self.server.shutdown,daemon=True).start()
                 return
             if self.path == '/api/reliability':
-                from reliability import write_backup, stage_backup, save_startup, startup_lighting, inventory, validation_summary
+                from reliability import write_backup, stage_backup, save_startup, startup_lighting, inventory, validation_summary, SETUP_OPERATIONS, setup_request
                 c=self.server.controller; p=self.server.profiles; op=data.get('operation')
-                if op=='backup':
+                if op in SETUP_OPERATIONS and hasattr(self.server,'driver_preparation'):
+                    result=setup_request(self.server,data)
+                elif op in ('settings_save','settings_defaults','settings_repair') and hasattr(self.server,'workspace'):
+                    result=self.server.workspace.change(data)
+                elif op=='preset_exchange':
+                    from reliability import preset_exchange
+                    result=preset_exchange(data)
+                elif op=='backup':
                     with p.lock,c.dashboard_lock:
                         result={'path':str(write_backup(c.config,c.demo,p.data,c.control_preferences))}
-                elif op=='restore':
+                elif op in ('restore','restore_file'):
                     if data.get('confirmed') is not True: raise ValueError('Explicit restore confirmation required.')
-                    result={'path':str(stage_backup(c.config,c.demo,data.get('backup'))),'message':'Restore staged. Fully exit and reopen to apply; no hardware commands will be issued by the restore.'}
+                    if op=='restore_file':
+                        from reliability import stage_backup_text
+                        staged=stage_backup_text(c.config,c.demo,data.get('text'))
+                    else:staged=stage_backup(c.config,c.demo,data.get('backup'))
+                    result={'path':str(staged),'message':'Restore staged. Fully exit and reopen to apply. Restore issues no hardware commands.'}
                 elif op=='backup_list':
                     from reliability import local_backups
                     result={'backups':local_backups(c.config,c.demo)}
@@ -668,7 +777,10 @@ class Handler(BaseHTTPRequestHandler):
                 elif op=='diagnostic_save':
                     from reliability import save_diagnostic
                     if data.get('confirmed') is not True: raise ValueError('Explicit save confirmation required.')
-                    result={'path':str(save_diagnostic(c.config,c.demo,getattr(self.server,'last_diagnostic',None)))}
+                    report=getattr(self.server,'last_diagnostic',None)
+                    if 'reviewed' in data and data['reviewed']!=report:
+                        raise ValueError('The diagnostic report changed. Generate and review it again before saving.')
+                    result={'path':str(save_diagnostic(c.config,c.demo,report))}
                 elif op=='startup_save': result=save_startup(c.config,c.demo,data.get('settings'),p.state()['profiles'])
                 elif op=='startup_apply': result=startup_lighting(self.server)
                 elif op in ('startup_gpu_arm','startup_gpu_disable','startup_gpu_start'):
@@ -678,6 +790,9 @@ class Handler(BaseHTTPRequestHandler):
                     elif op=='startup_gpu_disable': result=service.disable()
                     else: result=service.start(data.get('visible') is True)
                 elif op=='inventory': result=inventory(c)
+                elif op=='health_timeline':
+                    from reliability import health_timeline
+                    result=health_timeline(c.config,c.demo,data)
                 elif op=='health_trends':
                     from reliability import health_trends
                     result=health_trends(c.config,c.demo,data)
@@ -701,9 +816,11 @@ class Handler(BaseHTTPRequestHandler):
                 elif op=='dependency_check':
                     from reliability import dependency_status
                     from rgb_install import check_smbus
-                    result={'dependencies':dependency_status(c)}
+                    result={'dependencies':dependency_status(c),'smbus_verified':None}
                     if c.binary and not c.demo:
-                        result['dependencies']['USB driver environment']=check_smbus(c.binary)['output']
+                        checked=check_smbus(c.binary)
+                        result['dependencies']['USB driver environment']=checked['output']
+                        result['smbus_verified']=checked['ok']
                 elif op=='summary': result=validation_summary(data.get('report',{}))
                 elif op=='thermal_lighting': result=self.server.thermal_lighting.request(data.get('settings',{}),p,c)
                 else: raise ValueError('Unknown reliability operation.')
@@ -725,9 +842,18 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200,cooling_profile(self.server.controller.config,data,self.server.controller.demo)); return
             if self.path == '/api/gpu-control':
                 from cooling_tools import tracked_gpu_control
-                self.reply(200,tracked_gpu_control(self.server.controller.config,data,self.server.controller.demo)); return
+                try:
+                    self.reply(200,tracked_gpu_control(self.server.controller.config,data,self.server.controller.demo))
+                finally:
+                    if hasattr(self.server,'host_reader') and data.get('operation') not in ('admin_status','systemwide_status','static_status'):
+                        self.server.host_reader.invalidate()
+                return
             if self.path == '/api/profiles':
                 if not hasattr(self.server,'profiles'): raise ValueError('Profiles unavailable.')
+                if data.get('operation') in ('add_example','edit_rules','edit_presentation'):
+                    self.reply(200,{'state':self.server.profiles.automation_edit(data)});return
+                if data.get('operation') in ('brightness_schedule','stop_brightness_schedule'):
+                    self.reply(200,{'state':self.server.profiles.brightness_schedule(data)}); return
                 if data.get('operation')=='retry_display':
                     if set(data)!={'operation','name'}: raise ValueError('Invalid screen retry.')
                     self.reply(200,{'state':self.server.profiles.retry_display(data['name'])}); return
@@ -747,6 +873,10 @@ class Handler(BaseHTTPRequestHandler):
                 if data.get('operation')=='save':
                     state=data.get('state')
                     if not isinstance(state,dict): raise ValueError('Invalid profile data.')
+                    # Old clients can omit the revision. Null is an invalid
+                    # submitted value and must not disable the stale-edit check.
+                    if 'profile_revision' in state and state['profile_revision'] is None:
+                        raise ValueError('Invalid profile revision. Refresh before saving.')
                     with profiles.apply_lock:
                         result=profiles.save(state,data.get('capture_display'),state.get('profile_revision'))
                         if result['enabled'] and hasattr(self.server,'thermal_lighting'):
@@ -800,7 +930,7 @@ class Handler(BaseHTTPRequestHandler):
                     result={**result,**self.server.controller.state()}
             self.reply(200,result)
         except (ValueError, TypeError, RecursionError) as e: self.reply(400, {'error':str(e)})
-        except OSError as e: self.reply(500, {'error':str(e)})
+        except (OSError,subprocess.SubprocessError) as e: self.reply(500, {'error':str(e)})
 
 
 def open_ui(url, shutdown=None, browser=False, login=False, config=CONFIG, demo=False):
@@ -809,8 +939,9 @@ def open_ui(url, shutdown=None, browser=False, login=False, config=CONFIG, demo=
     if browser:
         webbrowser.open(url); return
     import tempfile
+    from rgb_install import environment_ready
     local=Path.home()/'.local/share/nzxt-rgb-controller/window-venv/bin/python'
-    candidates=[str(local),sys.executable]
+    candidates=([str(local)] if environment_ready(local.parent.parent) else [])+[sys.executable]
     for py in dict.fromkeys(candidates):
         if not Path(py).exists(): continue
         try:
@@ -888,25 +1019,38 @@ def main():
             print('Controller already running. Use its window or tray icon.',flush=True); return
     sys.modules.setdefault('controller', sys.modules[__name__])
     from portable import PortableController
-    from reliability import apply_pending
+    from reliability import apply_pending, WorkspaceSettings
     restore_status=''
+    blocked=''
     if instance is not None or args.demo:
         try: restore_status=apply_pending(CONFIG,args.demo)
-        except (OSError,ValueError,TypeError) as e: restore_status='Backup restore failed: '+str(e)
-        if restore_status: print(restore_status,flush=True)
+        except (OSError,ValueError,TypeError,AttributeError,RecursionError,KeyError):
+            blocked=restore_status='Backup restore failed. Check the pending file. Automatic startup paused.'
+    workspace=WorkspaceSettings(CONFIG,args.demo)
+    if workspace.warning:
+        blocked=workspace.warning
+        restore_status=(restore_status+' '+blocked).strip()
     controller = PortableController(args.cli, demo=args.demo, sudo_fallback=args.sudo_fallback)
-    if (args.sudo_fallback and not args.demo and controller.sudo and not args.no_auth
+    workspace.prepare_first_run(controller)
+    controller.startup_blocked=workspace.warning or blocked
+    blocked=controller.startup_blocked
+    if (not blocked and args.sudo_fallback and not args.demo and controller.sudo and not args.no_auth
             and controller.binary=='/usr/bin/liquidctl' and sys.stdin.isatty()):
         print('System Harbour: authenticate sudo in this terminal if prompted.', flush=True)
         if subprocess.run([controller.sudo, '-v']).returncode != 0:
             print('Authentication failed; diagnostics remain available.', flush=True)
     server = Server(('127.0.0.1', 0), Handler); server.controller = controller; server.token = secrets.token_urlsafe(32); server.restore_status=restore_status
+    from rgb_install import DriverPreparation
+    server.driver_preparation=DriverPreparation()
+    server.workspace=workspace
     server.updates=Updates()
     server.update_result=RESULTS.get(args.update_result,'')
     server.desktop=DesktopPreferences(controller.config, controller.demo)
     server.monitor = LiveMonitor(controller)
+    from system_monitor import SnapshotReader
+    server.host_reader=SnapshotReader(lambda:host_readings(server),monitoring_clock)
     from game_profiles import GameProfiles
-    server.profiles=GameProfiles(controller); server.profiles.startup_pending=True; server.profiles.start()
+    server.profiles=GameProfiles(controller,server.monitor.snapshot); server.profiles.startup_pending=not controller.setup_pending; server.profiles.start()
     from reliability import StartupGPU
     server.startup_gpu=StartupGPU(server,manual_launch=not (args.login or args.no_browser or args.update_result))
     from beta_features import ThermalLighting
@@ -917,11 +1061,13 @@ def main():
     try: server.serve_forever()
     except KeyboardInterrupt: pass
     finally:
+        server.driver_preparation.cancel()
         controller.fan_tests.close()
         server.thermal_lighting.stop('Controller exiting; temperature lighting stopped.')
         server.profiles.close()
         controller.finish_lcd_test()
         controller.lights.finish_identify()
+        server.host_reader.close()
         server.monitor.close()
         controller.radiator_boost.stop()
         controller.external.manager.stop()

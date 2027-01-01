@@ -6,36 +6,73 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   package:
+    if: github.event_name == 'workflow_dispatch' || !startsWith(github.event.release.tag_name, 'v1.')
     runs-on: ubuntu-latest
     env:
-      RELEASE_TAG: ${{ github.event.release.tag_name || 'manual-check' }}
+      RELEASE_TAG: ${{ github.event.release.tag_name }}
     steps:
       - name: Check out the release commit
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
 
-      - name: Build and check the SteamOS ZIP
-        id: package
+      - name: Check the package layout without publishing
         run: |
-          asset="$RUNNER_TEMP/System_Harbour_SteamOS_${RELEASE_TAG//\//-}.zip"
-          git archive --format=zip --output="$asset" HEAD -- \
+          set -euo pipefail
+          git archive --format=zip --output="$RUNNER_TEMP/check.zip" HEAD -- \
             'Application Files' 'Install System Harbour.desktop' 'Run System Harbour.desktop'
-          unzip -tq "$asset"
-          entries="$(unzip -Z1 "$asset")"
-          if grep -Eq '(^|/)(tests/|test_[^/]*\.py$|[^/]*_test\.py$|benchmark_demo\.py$)' <<< "$entries"; then
-            echo 'Unexpected development file in the SteamOS ZIP.' >&2
-            exit 1
-          fi
-          printf 'asset=%s\n' "$asset" >> "$GITHUB_OUTPUT"
+          python3 -B qa/package_check.py "$RUNNER_TEMP/check.zip"
 
-      - name: Attach the ZIP to the published release
+      # Owner-provided assets are verified before publication outside Actions.
+      # This read-only post-publication check can neither sign nor upload a ZIP.
+      - name: Verify published signed assets against the release commit
         if: github.event_name == 'release'
         env:
           GH_TOKEN: ${{ github.token }}
-          ASSET: ${{ steps.package.outputs.asset }}
-        run: gh release upload "$RELEASE_TAG" "$ASSET" --repo "$GITHUB_REPOSITORY"
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(beta|rc)\.[1-9][0-9]*)?$ ]]
+          base="System_Harbour_SteamOS_$RELEASE_TAG"
+          names="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
+          if grep -Fxq "$base.zip" <<< "$names"; then
+            echo 'A digest-only client could install the legacy ZIP. Withdraw this release.' >&2
+            exit 1
+          fi
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP" \
+            --pattern "$base.signed.zip" --pattern "$base.signed.zip.sig"
+          python3 -B qa/package_check.py "$RUNNER_TEMP/$base.signed.zip" --tag "$RELEASE_TAG" \
+            --signature "$RUNNER_TEMP/$base.signed.zip.sig" --compare-checkout
+
+  legacy:
+    if: github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v1.')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - name: Check out the legacy release commit
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Build and check the 1.x SteamOS ZIP
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v1\.[0-9]+\.[0-9]+(-(beta|rc)\.[1-9][0-9]*)?$ ]]
+          asset="$RUNNER_TEMP/System_Harbour_SteamOS_$RELEASE_TAG.zip"
+          git archive --format=zip --output="$asset" HEAD -- \
+            'Application Files' 'Install System Harbour.desktop' 'Run System Harbour.desktop'
+          python3 -B qa/package_check.py "$asset" --tag "$RELEASE_TAG" --compare-checkout
+
+      - name: Attach the checked legacy ZIP
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/System_Harbour_SteamOS_$RELEASE_TAG.zip" \
+            --repo "$GITHUB_REPOSITORY"

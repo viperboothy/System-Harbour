@@ -19,6 +19,18 @@ def native_brightness(mode):
     return (all(type(n) is int and 0<=n<=0xffffffff for n in (lo,hi,value))
             and lo!=hi and min(lo,hi)<=value<=max(lo,hi))
 
+def validate_led_colours(row, name, colours):
+    """Accept one complete vector for the exact, uniquely advertised mode."""
+    modes=[m for m in row.get('modes',[]) if m.get('name')==name]
+    count=row.get('led_count')
+    if (len(modes)!=1 or not modes[0].get('color') or modes[0].get('per_led') is not True
+            or type(count) is not int or not 1<=count<=256
+            or not isinstance(colours,list) or len(colours)!=count
+            or any(not isinstance(c,str) or not re.fullmatch('[a-fA-F0-9]{6}',c) for c in colours)):
+        raise ValueError('Per-LED layout unavailable or changed. Review this device again.')
+    return list(colours)
+
+
 def describe(d):
     m=d.metadata
     identity=[str(d.name),str(d.type.name),str(getattr(m,'vendor','')),str(getattr(m,'location','')),str(getattr(m,'serial','')),str(getattr(m,'description',''))]
@@ -30,6 +42,9 @@ def describe(d):
         reported.append({'name':mode.name,'color_mode':cm})
         level={'brightness':True} if n!='off' and native_brightness(mode) else {}
         if n=='off' or (n in ('static','direct','breathing','solid','fixed','custom','steady','constant','static color','static colour') and cm in ('PER_LED','MODE_SPECIFIC') and (cm!='PER_LED' or len(d.leds)>0)):
+            if (cm=='PER_LED' and n in ('static','direct','fixed','solid') and 1<=len(d.leds)<=256
+                    and callable(getattr(d,'set_colors',None)) and sum(x.name==mode.name for x in d.modes)==1):
+                level['per_led']=True
             modes.append({'name':mode.name,'color':n!='off',**level})
         elif identity[1].upper() in ('GPU','DRAM','RAM','MEMORY','MOTHERBOARD') and n in GPU_NATIVE_EFFECTS and cm=='NONE':
             modes.append({'name':mode.name,'color':False,**level})
@@ -63,12 +78,20 @@ def operate(client, req, color_class):
     if req['action']=='scan': return {'devices':rows,'message': 'SDK device list received.'}
     if req['action']!='apply': raise ValueError('Unknown SDK action')
     if any(r['nzxt'] for r in rows): raise ValueError('Disable NZXT device detectors in OpenRGB and restart its server before applying lighting, to avoid competing drivers.')
-    matches=[(d,r) for d,r in zip(devices,rows) if r['key']==req.get('key') and r['usable']]
+    matches=[i for i,r in enumerate(rows) if r['key']==req.get('key') and r['usable']]
     if len(matches)!=1: raise ValueError('Device unavailable or ambiguous. Rescan.')
-    d,r=matches[0]; mode=next((m for m in r['modes'] if m['name']==req.get('mode')),None)
-    if not mode: raise ValueError('Unsupported lighting mode. Rescan.')
+    index=matches[0]
+    d,r=devices[index],rows[index]
+    mode=next((m for m in r['modes'] if m['name']==req.get('mode')),None)
+    if not mode or sum(m['name']==mode['name'] for m in r['reported_modes'])!=1:
+        raise ValueError('Unsupported or ambiguous lighting mode. Rescan.')
     hexcolor=req.get('color','')
     if mode['color'] and not re.fullmatch(r'[0-9a-fA-F]{6}',hexcolor): raise ValueError('Invalid colour')
+    vector=None
+    if 'led_colors' in req:
+        colours=validate_led_colours(r,mode['name'],req['led_colors'])
+        layout=tuple(getattr(led,'name',None) for led in d.leds)
+        vector=[color_class(*(int(c[i:i+2],16) for i in (0,2,4))) for c in colours]
     choice=mode['name']
     if 'brightness' in req:
         level=req['brightness']
@@ -76,9 +99,30 @@ def operate(client, req, color_class):
             raise ValueError('Native brightness unavailable or outside the supported range.')
         choice=copy(next(m for m in d.modes if m.name==mode['name']))
         choice.brightness=round(choice.brightness_min+(choice.brightness_max-choice.brightness_min)*level/100)
+    def confirmed_inventory():
+        # The SDK can replace or reorder its device objects when a mode is
+        # selected. The original object alone cannot establish a safe target.
+        fresh=list(client.devices)
+        current=inventory(fresh)
+        if (index>=len(fresh) or fresh[index] is not d or any(row['nzxt'] for row in current)
+                or not current[index]['usable'] or current[index]['key']!=r['key']
+                or mode not in current[index]['modes']
+                or sum(m['name']==mode['name'] for m in current[index]['reported_modes'])!=1):
+            raise ValueError('Device or mode changed. Lighting may be partly applied. Rescan and review.')
+        if vector is not None:
+            # A mode switch can reorder LEDs without changing the count.
+            validate_led_colours(current[index],mode['name'],req['led_colors'])
+            if layout!=tuple(getattr(led,'name',None) for led in d.leds):
+                raise ValueError('LED order changed. Lighting may be partly applied. Rescan and review.')
+        return current
+
     d.set_mode(choice,save=False)
-    if mode['color']: d.set_color(color_class(*(int(hexcolor[i:i+2],16) for i in (0,2,4))))
-    return {'devices':inventory(devices),'message':'Lighting request sent to '+r['name']+'. Verify the physical LEDs.'}
+    current=confirmed_inventory()
+    if vector is not None:
+        d.set_colors(vector)
+    elif mode['color']: d.set_color(color_class(*(int(hexcolor[i:i+2],16) for i in (0,2,4))))
+    if mode['color']:current=confirmed_inventory()
+    return {'devices':current,'message':'Lighting request sent to '+r['name']+'. Verify the physical LEDs.'}
 
 
 def main():

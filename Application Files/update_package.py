@@ -112,8 +112,8 @@ def _read_release(archive, version):
     return files
 
 
-def unpack_verified(payload: bytes, version: str, sha256: str, directory: Path) -> None:
-    """Recheck the selected release before writing to a new private staging directory."""
+def unpack_verified(payload: bytes, version: str, sha256: str, directory: Path) -> dict:
+    """Stage the checked release and return the hashes of the approved bytes."""
     if not isinstance(payload, bytes) or not 0 < len(payload) <= MAX_DOWNLOAD:
         raise ValueError('Invalid update download size.')
     if (not isinstance(sha256, str) or not re.fullmatch('[0-9a-f]{64}', sha256)
@@ -134,3 +134,4 @@ def unpack_verified(payload: bytes, version: str, sha256: str, directory: Path) 
         # Names are local maintenance constants. Never extract to a ZIP-supplied path.
         with (directory / name).open('xb') as output:
             output.write(data)
+    return {name: hashlib.sha256(data).hexdigest() for name,data in files.items()}

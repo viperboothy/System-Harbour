@@ -12,7 +12,7 @@ import zipfile
 import maintenance
 import update_package as package
 
-VERSION = '1.9.0-beta.100'
+VERSION = '2.0.0-beta.100'  # A newer, synthetic replacement for the shipping beta.
 PREFIX = 'Application Files/'
 
 

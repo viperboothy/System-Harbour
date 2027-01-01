@@ -1,4 +1,42 @@
-# System Harbour v1.9.0-beta.44
+# System Harbour v2.0.0-beta.1
+
+**Public testing beta for SteamOS.** The [interface guide](README.md#what-changed) covers the new dashboard, sidebar, lighting, cooling and profile screens. The [compatibility matrix](Application%20Files/COMPATIBILITY.md) explains where physical checks are outstanding. Use simulated devices first and leave factory cooling active. This build has no physical hardware qualification.
+
+## Verify the beta
+
+Use the three files below from the [beta.1 release](https://github.com/viperboothy/System-Harbour/releases/tag/v2.0.0-beta.1). The ZIP has two desktop launchers and the full application. GitHub's automatic source archives are for developers.
+
+- `System_Harbour_SteamOS_v2.0.0-beta.1.signed.zip`
+- `System_Harbour_SteamOS_v2.0.0-beta.1.signed.zip.sig`
+- `System_Harbour_v2.0.0-beta.1.pub`
+
+Obtain the owner's public key fingerprint through a separate trusted channel. The release lists the expected fingerprint as `SHA256:tlfgJgF4xYWWYEkA7uC1HOTen4h+f9yT3pB9jP2Y/Ts`. A key and fingerprint from the same download site alone cannot establish the publisher's identity.
+
+In the download directory, run the following command and compare the complete result with the independently confirmed fingerprint.
+
+```sh
+ssh-keygen -lf System_Harbour_v2.0.0-beta.1.pub -E sha256
+```
+
+If it matches, verify the ZIP before extracting it. These commands use the local OpenSSH verifier in a Bash shell.
+
+```bash
+(
+  set -eu
+  key=System_Harbour_v2.0.0-beta.1.pub
+  zip=System_Harbour_SteamOS_v2.0.0-beta.1.signed.zip
+  signers="$(mktemp)"
+  trap 'rm -f -- "$signers"' EXIT
+  printf 'publisher@system-harbour namespaces="release@system-harbour" %s\n' "$(cat "$key")" > "$signers"
+  ssh-keygen -Y verify -f "$signers" -I publisher@system-harbour -n release@system-harbour -s "$zip.sig" < "$zip"
+)
+```
+
+Stop if a file is missing, the fingerprint cannot be confirmed or OpenSSH fails. After successful verification, [try the demo](README.md#try-the-interface-first) or follow the [manual installation and recovery steps](#installing-and-recovering-a-reviewed-20-build). Keep a trusted copy of your previous package. The 1.x updater cannot authenticate this beta. No digest-only installer is provided for 2.0.
+
+## Previous release · v1.9.0-beta.44
+
+The following 1.x instructions are retained for existing installations. For the new beta use the [2.0 upgrade guide](#upgrade-contract-for-20-development-builds).
 
 This prerelease includes the beta.40, beta.41, beta.42 and beta.43 development stages. The first run can initialise devices and apply startup settings. Choose an idle time, save work and check for competing controllers. Stop tests and confirm factory cooling before an update. Existing permanent GPU authorisation needs a one-off **Settings → Authorisation → Repair / update** if you want to continue using it. Review the administrator prompt. If unsure, leave control off.
 
@@ -83,3 +121,54 @@ See the [compatibility matrix](Application%20Files/COMPATIBILITY.md) for the exa
 ## Reporting problems
 
 Record the build, expected action, observed behaviour, and whether a test ran in demo mode. Review the numbered profile report before sharing. Remove paths, hardware identifiers, account names and screenshots of private settings. Keep configuration backups private.
+
+## Upgrade contract for 2.0 development builds
+
+Version 2.0.0-beta.1 is approved for public beta testing. Keep the application folder intact. Beta.38 and later can read the unchanged 39-file package layout. For an older updater, changed layout or transition to publisher signatures, use a separately authenticated complete SteamOS ZIP and the manual installer. Stop tests and verify factory cooling, close administrator sessions, back up configuration and exit the tray first. A release ZIP does not replace optional drivers or grant permissions.
+
+The manual installer compares every staged application file with the authenticated source before it replaces anything. It records the recovery point, installs the startup guard first, checks the resulting files and replaces the generated launchers. Keep the package available until the application reopens. This file check depends on having authenticated the package first.
+
+If an install or rollback stops during replacement, leave the guard in place. The application may refuse to open. During a return from an older version its main script may also be temporarily missing. After the [cooling, service and exit checks](#if-an-update-fails), use `~/.local/bin/system-harbour-maintenance recover --factory-cooling-verified` to restore the previous complete application snapshot. Check the launchers and selected driver separately. If the command is unavailable, recovery fails, a launcher is missing or a first installation was interrupted, rerun the complete trusted installer. Never clear the guard by hand.
+
+For a rollback keep a backup of current settings. Pre-.39 software cannot preserve separate Kraken choices. Pre-.40 cannot show pending GPU recovery reminders or safely interpret per-device lighting and desktop startup rules. Pre-.41 lacks foreground-only and automatic still-picture choices, pre-.42 always saves 60 drive snapshots, and pre-.44 cannot use a selected managed driver. Review settings before choosing the target. Treat unrecognised formats as incompatible.
+
+### Installing and recovering a reviewed 2.0 build
+
+1. **Keep a working copy.** Before a change, save recordings, create a local profile backup and keep a separate private copy of your settings. Check the selected driver and the path of any custom command. Stop hardware tests, close administrator sessions, verify the actual cooling mode, then quit completely including the tray. Never install during a hardware operation.
+2. **Authenticate first.** Earlier digest-only clients cannot verify the 2.0 publisher. The first upgrade requires a complete ZIP authenticated outside those clients using a trusted verifier and an independently confirmed public key. If either is missing, keep the installed version. Do not rename a signed asset to make an older updater accept it.
+3. **Install the entire verified package.** Extract it in Desktop Mode. Keep both desktop launchers next to `Application Files`, then open **Install System Harbour**. The installer preflights the three version locations, keeps an existing explicit driver argument and takes a snapshot when replacing an intact installation. Optional drivers, the Qt window, detector permissions and the GPU service have separate setup paths. A changed root helper requires a separately authorised repair before control.
+4. **Review first launch.** A fresh setup pauses device startup across cancellation and restarts. Choose discovery only when ready. Review optional checks, permissions, lighting and display preferences, a first profile and launch settings. Finish saves reviewed preferences. A previous installation retains its saved startup choices and can initialise devices when launched. Decline unneeded permissions. Confirm actual device selection and fresh readings before using a control.
+5. **Recover individual settings.** Workspace defaults reset the dashboard and studio libraries. Use a normal backup for profile and workspace recovery. Restores take effect on full restart with automatic profile switching, screen recall and profile-based GPU startup disarmed. Recheck permissions, device assignments and startup choices separately. A private `backups/settings-before-…` directory preserves local originals when available. It may contain damaged data, login details and old approvals. Never import the directory as a permissions grant.
+6. **Recover the application separately.** Review a compatible snapshot in Updates. Revoke permanent GPU authorisation before rollback. Finish or repair first-run setup and resolve damaged launch preferences before choosing a legacy writer. A 2.0 workspace can remain on disk for a later return. Extended automation and per-profile display preferences require a compatible profile copy before a 1.9 rollback. Resolve a pending 2.0 restore in 2.0 first. Unknown formats stop rollback. Never edit the version, delete a guard, bypass a compatibility check or discard newer choices to force installation.
+7. **Remove deliberately.** Review persistent RAM access, device rules and any other OS changes separately. Revoke the permanent GPU helper first. On an installed desktop with KDialog, launch the removal review in Settings, check what stays, then quit fully before entering the confirmation shown by the separate window. Cancelling keeps the installation. Personal settings, snapshots, dependencies and the maintenance command remain. Resolve any pending recovery before removal.
+
+| Symptom | Action |
+|---|---|
+| Offline, cancelled download or unknown publisher | Keep the working application. Review the release channel and use a separately trusted recovery source. Do not disable verification. |
+| Setup or migration paused | Keep the original files. Review the named settings in General. Recover only the unreadable preferences, quit and reopen. If the format is newer, use a compatible application. |
+| Older maintenance command retained after rollback | Keep your current configuration and snapshots. After the cooling and exit checks, reinstall the complete reviewed package. Avoid mixing individual files. An incompatible command can prevent migration, update or recording a cooling warning. |
+| Restore failed or stopped | Keep the pending backup and private recovery copies. Check storage and the version that wrote the backup. An interrupted restore is revalidated on the next full launch. Confirm the active settings and inspect the startup choices before resuming automation. |
+| Optional installer interrupted | Rerun the same reviewed installer in your desktop account. It checks for interrupted work and retains the previous environment. Review `.backup-…` and `.incomplete-…` directories privately before any manual cleanup. A failed repair may need free space or a supported Python build. |
+| Launcher or desktop entry unrecognised | Installation stopped before replacing the application. Keep your existing command or shortcut. Check its owner and location, save a private copy and resolve the name conflict before retrying. The installer reads the driver argument from earlier generated launchers without running them. |
+| Missing second DIMM, changed controller or stale sensor | Leave the target unchanged. Check its identity, driver, detector approval and connection. A deliberate OpenRGB stop persists until an explicit reconnect. Review failed targets individually. |
+| Cooling command lost or a reset accepted | Stay at idle. Stop the test and check controller ownership, driver state and actual fan or pump response. Keep the warning open until factory recovery is independently verified. Never disconnect essential cooling while powered. |
+| Removal or rollback blocked by a GPU reminder | Review the exact card and verify physical factory recovery before acknowledging. Acknowledgement records your review only. If the card is absent or the warning is unreadable, keep the record and obtain supervised help. Do not edit or discard the warning to proceed. |
+
+### Publisher verification and owner handoff
+
+The public beta uses an [OpenSSH detached signature](https://man.openbsd.org/ssh-keygen.1) over the exact ZIP bytes using the [SSHSIG format](https://github.com/openssh/openssh-portable/blob/master/PROTOCOL.sshsig). The verifier uses the identity `publisher@system-harbour`, namespace `release@system-harbour` and an installed list of Ed25519 public keys scoped to inclusive public version ranges. The installed policy accepts one publisher for v2.0.0-beta.1 only. The private key stays outside the project. Later versions require a separate publisher decision. Cross-machine verification, key rotation and recovery exercises remain open.
+
+1. Restrict changes to release code, publisher policy, workflow and tags to reviewed owners. Agree who may approve, prepare, verify, sign externally and publish. Keep signing custody and protected recovery copies outside the checkout, CI, diagnostics and release payload. Confirm the public key fingerprint through an independent channel. Include only reviewed public verification material in a trusted build.
+2. Test a real, independently signed sample with the intended verifier on SteamOS and a second trusted system. Record success, wrong identity or namespace, out-of-range version, changed ZIP, missing signature, damaged signature and unavailable verifier. Include an authorised overlap and retirement exercise. Inert fixtures and mocked success cannot meet this gate.
+3. Agree on an exact commit and tag. Check all runtime versions, the package manifest, licences, notices, dependency evidence, release notes, actual screenshots and acceptance records. Review SHA-256 and size for both files. For this beta the two names are `System_Harbour_SteamOS_v2.0.0-beta.1.signed.zip` and the same name plus `.sig`. Never attach a second legacy `.zip` for that tag. Public tags use stable, beta or RC syntax. Alpha builds remain private.
+4. From a separately trusted checkout of the reviewed release, verify the two owner-supplied files **before extraction or publication**. Use the exact tag and local file paths. This check requires the correct public key and detached signature.
+
+```bash
+tag=v2.0.0-beta.1
+asset="System_Harbour_SteamOS_${tag}.signed.zip"
+python3 -B qa/package_check.py "$asset" --tag "$tag" --signature "$asset.sig" --compare-checkout
+```
+
+5. The verifier checks the signature before processing archive members. It then checks version agreement, structure, sizes, installer lists, source syntax and file contents against the trusted checkout. A structural check without a tag cannot authenticate a release. A release digest by itself cannot identify a publisher. The first trusted verifier must come from a separately authenticated source. Never execute a verifier extracted from an untrusted download.
+6. Obtain explicit approval for the precise artifact and channel before publication. The 2.x [workflow](.github/workflows/steamos-release.yml) uses read-only repository permissions to [list](https://cli.github.com/manual/gh_release_view) and [download](https://cli.github.com/manual/gh_release_download) the already published pair for a second check. This cannot prevent an erroneous manual publication. The [workflow permission split](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax) reserves asset upload for a published 1.x tag. Manual workflow dispatch only checks structure. Run published-asset upgrade QA only for the matching public commit after the pair is available.
+7. For rotation, distribute both approved public keys in a release trusted by the old verifier before changing signers. Check the inclusive version windows and the first release only the replacement key can authorise. For loss or suspected compromise, freeze publication, withdraw affected artifacts, revoke publishing access, identify the last trusted build independently and distribute a newly verified recovery package out of band. Old installations keep their original policy until replaced. Do not trust an update signed solely by a compromised key. Repeat acceptance and obtain new publication approval.
