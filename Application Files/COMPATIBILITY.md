@@ -1,6 +1,6 @@
 # Compatibility matrix
 
-This matrix covers v2.0.0-beta.1 and its v1.9.0-beta.44 baseline. There is no physically verified 2.0 configuration yet. The earlier read-only SteamOS review recorded some device and sensor observations. It did not establish a complete OS, driver and firmware combination for certification.
+This matrix covers v2.0.0-beta.2 and its v1.9.0-beta.44 baseline. There is no physically verified 2.0 configuration yet. The earlier read-only SteamOS review recorded some device and sensor observations. It did not establish a complete OS, driver and firmware combination for certification.
 
 | Label | Meaning for one feature |
 |---|---|

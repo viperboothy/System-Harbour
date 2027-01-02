@@ -19,7 +19,7 @@ MAX_SIGNATURE_BYTES = 8192
 # A trusted installation must already contain the approved public verification
 # key and its inclusive version range. Never import trust from an offer or ZIP.
 # Entries are (first_public_version, last_public_version, 'ssh-ed25519 BASE64').
-TRUSTED_PUBLISHERS = (('2.0.0-beta.1', '2.0.0-beta.1', 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM7OoM/4703IWYB7l4A+EMI6XWhLBUee9nulAfJZ9aVA'),)
+TRUSTED_PUBLISHERS = (('2.0.0-beta.2', '2.0.0-beta.2', 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM7OoM/4703IWYB7l4A+EMI6XWhLBUee9nulAfJZ9aVA'),)
 PUBLISHER = 'publisher@system-harbour'
 NAMESPACE = 'release@system-harbour'
 VERIFIER = '/usr/bin/ssh-keygen'

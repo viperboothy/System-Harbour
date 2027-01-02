@@ -31,7 +31,7 @@ Settings backups can contain profiles, images, assignments and saved layouts. Im
 
 ## Optional network requests
 
-- Opening Settings → Updates reads local release notes. **Check for updates** asks GitHub for public releases of viperboothy/System-Harbour. An optional startup check makes this request on launch. Downloads contact GitHub and its asset servers for the selected ZIP and, for the 2.x channel, a detached signature. Verification uses local tools. The installed public key is limited to version 2.0.0-beta.1.
+- Opening Settings → Updates reads local release notes. **Check for updates** asks GitHub for public releases of viperboothy/System-Harbour. An optional startup check makes this request on launch. Downloads contact GitHub and its asset servers for the selected ZIP and, for the 2.x channel, a detached signature. Verification uses local tools. The installed public key is limited to version 2.0.0-beta.2.
 - Optional driver, SDK and Qt setup may contact PyPI and its file servers. Automatic OpenRGB download uses Codeberg. A separate USB permissions action can request the pinned upstream rule from GitHub. Each requires an explicit setup action.
 - These requests disclose network information, request details such as the user agent and the chosen package or release. The app does not attach profiles, credentials, readings or diagnostics. Third-party software and redirected downloads have their own policies.
 

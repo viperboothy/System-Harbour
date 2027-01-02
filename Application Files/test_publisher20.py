@@ -13,7 +13,7 @@ from test_github_releases import ZIP, check, release
 from test_update_package import archive, release_files, VERSION as FIXTURE_VERSION
 
 
-VERSION = '2.0.0-beta.2'  # Newer than the bundled beta. The installed policy excludes this fixture.
+VERSION = '2.0.0-beta.3'  # Newer than the bundled beta. The installed policy excludes this fixture.
 TAG = 'v' + VERSION
 NAME = 'System_Harbour_SteamOS_' + TAG + '.signed.zip'
 # Intentionally invalid data. Only the mocked verifier accepts this pair.
@@ -34,12 +34,12 @@ def signed_row(payload=ZIP):
 class PublisherPolicy(unittest.TestCase):
     def test_public_beta_key_is_limited_to_the_reviewed_release(self):
         import base64
-        keys = g._publishers('2.0.0-beta.1')
+        keys = g._publishers('2.0.0-beta.2')
         self.assertEqual(len(keys), 1)
         raw = base64.b64decode(keys[0].split()[1], validate=True)
         fingerprint = base64.b64encode(hashlib.sha256(raw).digest()).decode().rstrip('=')
         self.assertEqual(fingerprint, 'tlfgJgF4xYWWYEkA7uC1HOTen4h+f9yT3pB9jP2Y/Ts')
-        for other in ('1.9.0-beta.44', '2.0.0-beta.2', '2.0.0-rc.1', '2.0.0'):
+        for other in ('1.9.0-beta.44', '2.0.0-beta.1', '2.0.0-beta.3', '2.0.0-beta.10', '2.0.0-rc.1', '2.0.0'):
             with self.subTest(other=other), self.assertRaisesRegex(ValueError, 'No trusted publisher'):
                 g._publishers(other)
 

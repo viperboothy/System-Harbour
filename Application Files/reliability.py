@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 from managed_rgb import ManagedRGB
 
-VERSION='2.0.0-beta.1'
+VERSION='2.0.0-beta.2'
 MAX_BACKUP=70*1024*1024
 
 

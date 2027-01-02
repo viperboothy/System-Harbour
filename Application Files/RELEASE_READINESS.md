@@ -1,4 +1,4 @@
-# System Harbour v2.0.0-beta.1
+# System Harbour v2.0.0-beta.2
 
 **Public testing beta.** The 39-file runtime keeps the existing layout. The following checks are still open before a release candidate or stable release. Automated checks use simulated devices.
 
@@ -6,7 +6,7 @@
 * **Hardware and safety.** Complete the [supervised checks](BETA_TESTING.md) and record observations per feature in the [compatibility matrix](COMPATIBILITY.md). Independently verify factory recovery. Keep unqualified header maps read-only, new curve rules and custom display designs in preview and automatic profile changes away from cooling.
 * **Desktop and Gaming Mode.** Check setup, cancellation, keyboard, controller, screen reader, focus, contrast, scaling, multi-monitor changes and transitions with a native window. Measure the full process tree, USB activity, real games and a 24–72 hour soak. Fixtures and scripted UI checks cannot establish those results.
 * **Distribution.** Resolve the project licence, [third-party terms and provenance](THIRD_PARTY.md), independent review of privileged components, repository access, credits, [privacy notice](PRIVACY.md) and [private reporting route](BUG_REPORT.md). Supply reviewed screenshots without personal data.
-* **Publisher and approvals.** The 2.x updater requires a trusted public key and a detached signature. The beta.1 key has fingerprint `SHA256:tlfgJgF4xYWWYEkA7uC1HOTen4h+f9yT3pB9jP2Y/Ts` and trusts only this version. Verify custody, independent bootstrap, rotation and recovery using authorised artifacts. Later versions require their own key and release review. Reconcile all open failures, omissions and safety evidence before an RC. Stable publication requires a separate explicit owner decision.
+* **Publisher and approvals.** The 2.x updater requires a trusted public key and a detached signature. The beta.2 key has fingerprint `SHA256:tlfgJgF4xYWWYEkA7uC1HOTen4h+f9yT3pB9jP2Y/Ts` and trusts only this version. Verify custody, independent bootstrap, rotation and recovery using authorised artifacts. Later versions require their own key and release review. Reconcile all open failures, omissions and safety evidence before an RC. Stable publication requires a separate explicit owner decision.
 
 ## Historical records
 

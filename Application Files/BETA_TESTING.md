@@ -1,4 +1,8 @@
-## v2.0.0-beta.1 · supervised checks still required
+## v2.0.0-beta.2 · supervised checks still required
+
+### Saved profile window
+
+In a disposable demo with simulated cooling, open Profiles and apply a saved profile with cooling selected. Cancel the confirmation and check that navigation works. Repeat, confirm and let the countdown finish. The progress window must be visible over Profiles. Check Stop remaining steps while a simulated command is pending. Close must stay unavailable until completion. Close the results, switch to Cooling and repeat with Escape. Check keyboard focus and small screens. Repeat with a lighting-only profile, which should skip the cooling window.
 
 Use an idle machine. Obtain the operator’s agreement before each visible change. Review target, expected output, countdown, cancellation and recovery first. Never alter a busy or remotely unattended cooling system.
 

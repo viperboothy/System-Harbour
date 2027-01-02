@@ -16,7 +16,7 @@ from game_profiles import default_profile
 from test_github_releases import release
 
 BETAS = {n: f'1.9.0-beta.{n}' for n in range(38, 48)}
-MODERN = ('1.9.0-rc.1', '1.9.0', '2.0.0-beta.1', '2.0.0-beta.10', '2.0.0-rc.2', '2.0.0')
+MODERN = ('1.9.0-rc.1', '1.9.0', '2.0.0-beta.1', '2.0.0-beta.2', '2.0.0-beta.10', '2.0.0-rc.2', '2.0.0')
 
 
 class CommandLineRecovery(unittest.TestCase):

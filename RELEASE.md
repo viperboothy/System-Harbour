@@ -1,21 +1,21 @@
-# System Harbour v2.0.0-beta.1
+# System Harbour v2.0.0-beta.2
 
 **Public testing beta for SteamOS.** The [interface guide](README.md#what-changed) covers the new dashboard, sidebar, lighting, cooling and profile screens. The [compatibility matrix](Application%20Files/COMPATIBILITY.md) explains where physical checks are outstanding. Use simulated devices first and leave factory cooling active. This build has no physical hardware qualification.
 
 ## Verify the beta
 
-Use the three files below from the [beta.1 release](https://github.com/viperboothy/System-Harbour/releases/tag/v2.0.0-beta.1). The ZIP has two desktop launchers and the full application. GitHub's automatic source archives are for developers.
+Use the three files below from the [beta.2 release](https://github.com/viperboothy/System-Harbour/releases/tag/v2.0.0-beta.2). The ZIP has two desktop launchers and the full application. GitHub's automatic source archives are for developers.
 
-- `System_Harbour_SteamOS_v2.0.0-beta.1.signed.zip`
-- `System_Harbour_SteamOS_v2.0.0-beta.1.signed.zip.sig`
-- `System_Harbour_v2.0.0-beta.1.pub`
+- `System_Harbour_SteamOS_v2.0.0-beta.2.signed.zip`
+- `System_Harbour_SteamOS_v2.0.0-beta.2.signed.zip.sig`
+- `System_Harbour_v2.0.0-beta.2.pub`
 
 Obtain the owner's public key fingerprint through a separate trusted channel. The release lists the expected fingerprint as `SHA256:tlfgJgF4xYWWYEkA7uC1HOTen4h+f9yT3pB9jP2Y/Ts`. A key and fingerprint from the same download site alone cannot establish the publisher's identity.
 
 In the download directory, run the following command and compare the complete result with the independently confirmed fingerprint.
 
 ```sh
-ssh-keygen -lf System_Harbour_v2.0.0-beta.1.pub -E sha256
+ssh-keygen -lf System_Harbour_v2.0.0-beta.2.pub -E sha256
 ```
 
 If it matches, verify the ZIP before extracting it. These commands use the local OpenSSH verifier in a Bash shell.
@@ -23,8 +23,8 @@ If it matches, verify the ZIP before extracting it. These commands use the local
 ```bash
 (
   set -eu
-  key=System_Harbour_v2.0.0-beta.1.pub
-  zip=System_Harbour_SteamOS_v2.0.0-beta.1.signed.zip
+  key=System_Harbour_v2.0.0-beta.2.pub
+  zip=System_Harbour_SteamOS_v2.0.0-beta.2.signed.zip
   signers="$(mktemp)"
   trap 'rm -f -- "$signers"' EXIT
   printf 'publisher@system-harbour namespaces="release@system-harbour" %s\n' "$(cat "$key")" > "$signers"
@@ -88,7 +88,9 @@ The one-minute check observes readings. Fan calibration and static tests move fa
 
 ## Updating from the app
 
-From beta.38 or later, open **Settings → Updates → Check for updates**. Review the release notes and choose **Download and verify**. Stop all tests, verify factory cooling and close any GPU administrator session. Save your work, confirm and choose **Install and restart**.
+**For beta.1 users**, download and [verify the full beta.2 package](#verify-the-beta) and use the [manual installation procedure](#installing-and-recovering-a-reviewed-20-build). Beta.1 accepts its own version only. The publisher fingerprint is unchanged. A future release needs separate approval.
+
+For releases supported by your installed updater, open **Settings → Updates → Check for updates**. Review the release notes and choose **Download and verify**. Stop all tests, verify factory cooling and close any GPU administrator session. Save your work, confirm and choose **Install and restart**.
 
 The app checks GitHub’s SHA-256 digest and the package contents. It saves a rollback copy and keeps your profiles. Only published SteamOS releases, including betas, are offered. A GitHub push alone does not trigger an update.
 
@@ -124,7 +126,7 @@ Record the build, expected action, observed behaviour, and whether a test ran in
 
 ## Upgrade contract for 2.0 development builds
 
-Version 2.0.0-beta.1 is approved for public beta testing. Keep the application folder intact. Beta.38 and later can read the unchanged 39-file package layout. For an older updater, changed layout or transition to publisher signatures, use a separately authenticated complete SteamOS ZIP and the manual installer. Stop tests and verify factory cooling, close administrator sessions, back up configuration and exit the tray first. A release ZIP does not replace optional drivers or grant permissions.
+Version 2.0.0-beta.2 is approved for public beta testing. Keep the application folder intact. Beta.38 and later can read the unchanged 39-file package layout. For an older updater, changed layout or transition to publisher signatures, use a separately authenticated complete SteamOS ZIP and the manual installer. Stop tests and verify factory cooling, close administrator sessions, back up configuration and exit the tray first. A release ZIP does not replace optional drivers or grant permissions.
 
 The manual installer compares every staged application file with the authenticated source before it replaces anything. It records the recovery point, installs the startup guard first, checks the resulting files and replaces the generated launchers. Keep the package available until the application reopens. This file check depends on having authenticated the package first.
 
@@ -156,15 +158,15 @@ For a rollback keep a backup of current settings. Pre-.39 software cannot preser
 
 ### Publisher verification and owner handoff
 
-The public beta uses an [OpenSSH detached signature](https://man.openbsd.org/ssh-keygen.1) over the exact ZIP bytes using the [SSHSIG format](https://github.com/openssh/openssh-portable/blob/master/PROTOCOL.sshsig). The verifier uses the identity `publisher@system-harbour`, namespace `release@system-harbour` and an installed list of Ed25519 public keys scoped to inclusive public version ranges. The installed policy accepts one publisher for v2.0.0-beta.1 only. The private key stays outside the project. Later versions require a separate publisher decision. Cross-machine verification, key rotation and recovery exercises remain open.
+The public beta uses an [OpenSSH detached signature](https://man.openbsd.org/ssh-keygen.1) over the exact ZIP bytes using the [SSHSIG format](https://github.com/openssh/openssh-portable/blob/master/PROTOCOL.sshsig). The verifier uses the identity `publisher@system-harbour`, namespace `release@system-harbour` and an installed list of Ed25519 public keys scoped to inclusive public version ranges. The installed policy accepts one publisher for v2.0.0-beta.2 only. The private key stays outside the project. Later versions require a separate publisher decision. Cross-machine verification, key rotation and recovery exercises remain open.
 
 1. Restrict changes to release code, publisher policy, workflow and tags to reviewed owners. Agree who may approve, prepare, verify, sign externally and publish. Keep signing custody and protected recovery copies outside the checkout, CI, diagnostics and release payload. Confirm the public key fingerprint through an independent channel. Include only reviewed public verification material in a trusted build.
 2. Test a real, independently signed sample with the intended verifier on SteamOS and a second trusted system. Record success, wrong identity or namespace, out-of-range version, changed ZIP, missing signature, damaged signature and unavailable verifier. Include an authorised overlap and retirement exercise. Inert fixtures and mocked success cannot meet this gate.
-3. Agree on an exact commit and tag. Check all runtime versions, the package manifest, licences, notices, dependency evidence, release notes, actual screenshots and acceptance records. Review SHA-256 and size for both files. For this beta the two names are `System_Harbour_SteamOS_v2.0.0-beta.1.signed.zip` and the same name plus `.sig`. Never attach a second legacy `.zip` for that tag. Public tags use stable, beta or RC syntax. Alpha builds remain private.
+3. Agree on an exact commit and tag. Check all runtime versions, the package manifest, licences, notices, dependency evidence, release notes, actual screenshots and acceptance records. Review SHA-256 and size for both files. For this beta the two names are `System_Harbour_SteamOS_v2.0.0-beta.2.signed.zip` and the same name plus `.sig`. Never attach a second legacy `.zip` for that tag. Public tags use stable, beta or RC syntax. Alpha builds remain private.
 4. From a separately trusted checkout of the reviewed release, verify the two owner-supplied files **before extraction or publication**. Use the exact tag and local file paths. This check requires the correct public key and detached signature.
 
 ```bash
-tag=v2.0.0-beta.1
+tag=v2.0.0-beta.2
 asset="System_Harbour_SteamOS_${tag}.signed.zip"
 python3 -B qa/package_check.py "$asset" --tag "$tag" --signature "$asset.sig" --compare-checkout
 ```

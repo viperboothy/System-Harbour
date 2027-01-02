@@ -92,7 +92,7 @@ def check(old,payload,version,published,previous=None,*,launch=True,manual=False
         graphic.chmod(0o600)
         driver=dest/'liquidctl-envs/current'
         if not old or old in ('v1.9.0-beta.44','1.9.0-beta.45','1.9.0-beta.46','1.9.0-beta.47',
-                              '1.9.0-rc.1','1.9.0','2.0.0-beta.1','2.0.0-rc.1'):
+                              '1.9.0-rc.1','1.9.0','2.0.0-beta.1','2.0.0-beta.2','2.0.0-rc.1'):
             driver.parent.mkdir()
             driver.write_text('build-fixture1')
             driver.chmod(0o600)
@@ -152,16 +152,21 @@ import app_updates as a, github_releases as g
 target=sys.argv[1]
 tag='v'+target
 base='System_Harbour_SteamOS_'+tag+'.signed.zip'
-assert not hasattr(g,'verify_publisher') and g.is_newer(target,a.VERSION)
+assert g.is_newer(target,a.VERSION)
 assets=[dict(name=name,state='uploaded',size=10,digest='sha256:'+'a'*64) for name in (base,base+'.sig')]
 feed=[dict(tag_name=tag,draft=False,prerelease='-' in target,assets=assets)]
 with patch.object(g,'_read',return_value=json.dumps(feed).encode()) as transport:
-    try:g.check_release(a.VERSION)
-    except ValueError as error:
-        assert tag in str(error) and 'not ready' in str(error)
-    else:raise AssertionError('Older client must refuse a signature-only release.')
+    if hasattr(g,'verify_publisher'):
+        assert a.VERSION=='2.0.0-beta.1' and target=='2.0.0-beta.2'
+        offer=g.check_release(a.VERSION)
+        assert offer.get('blocked') and not offer['available'] and 'No trusted publisher' in offer['message']
+    else:
+        try:g.check_release(a.VERSION)
+        except ValueError as error:
+            assert tag in str(error) and 'not ready' in str(error)
+        else:raise AssertionError('Older client must refuse a signature-only release.')
     transport.assert_called_once_with(g._RELEASES,g._METADATA_LIMIT)
-print('Installed',a.VERSION,'refused signed-only',tag,'before download.',flush=True)
+print('Installed',a.VERSION,'refused unsupported',tag,'before download.',flush=True)
 """
 UNINSTALL='''
 import maintenance as m
@@ -281,6 +286,12 @@ if __name__=='__main__':
             prior=later_baseline(previous)
             check(previous,beta,'2.0.0-beta.1',False,prior,launch=launch)
             check(previous,beta,'2.0.0-beta.1',False,prior,launch=launch,manual=True)
+        patch=package_check.working_archive('2.0.0-beta.2')
+        # Use the published reader, including its original one-version trust policy.
+        original=archive('v2.0.0-beta.1')
+        check('2.0.0-beta.1',patch,'2.0.0-beta.2',False,original,launch=launch)
+        check('2.0.0-beta.1',patch,'2.0.0-beta.2',False,original,launch=launch,manual=True)
+        check('2.0.0-beta.2',stable,'2.0.0',False,patch,launch=launch)
         check('2.0.0-beta.1',stable,'2.0.0',False,beta,launch=launch)
         check('2.0.0-rc.1',stable,'2.0.0',False,rc,launch=launch)
         sys.exit(0)

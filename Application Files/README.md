@@ -1,4 +1,6 @@
-## v2.0.0-beta.1 · Dashboard and controls for SteamOS
+## v2.0.0-beta.2 · Dashboard and controls for SteamOS
+
+In Profiles, applying a saved cooling profile now opens a visible progress window even when Cooling is hidden. Use Stop remaining steps during the operation or Close after it finishes. Escape dismisses a finished result. Completed steps may still be active. Cooling confirmation and device checks are unchanged.
 
 Try the new layout in demo mode first. Device support, long runs and physical recovery still need independent verification.
 
@@ -12,7 +14,7 @@ Try the new layout in demo mode first. Device support, long runs and physical re
 - In LCD Display, preview a layout and associate it with a profile. Preview designs stay on the desktop. Device commands still require a compatible Kraken and separate choices for brightness, mode and still uploads. Check the physical screen after an accepted command.
 - Review which assignment won, pause with a manual hold or use Quick view to inspect profiles, lighting, readings and warnings. Example profiles leave automatic cooling off. Gaming Mode detection is a session hint. Real controller and transition tests remain open.
 - Health can retain minute averages for one or seven days and daily averages for longer comparisons. Each is optional. Review exports privately. Storage snapshots have a separate limit and deletion control.
-- Back up before upgrading. A restored profile may require new consent. Rollback can be refused when an older writer would lose settings or resume automation. Keep your previous installer and backups. This beta requires the signed SteamOS archive. Its public key is valid only for v2.0.0-beta.1. Check the signature with an independently authenticated key before opening the installer.
+- Back up before upgrading. A restored profile may require new consent. Rollback can be refused when an older writer would lose settings or resume automation. Keep your previous installer and backups. This beta requires the signed SteamOS archive. Its public key is valid only for v2.0.0-beta.2. Check the signature with an independently authenticated key before opening the installer.
 
 ### Safety guidance for this checkout
 
